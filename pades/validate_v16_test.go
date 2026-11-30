@@ -7,6 +7,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -162,6 +163,9 @@ func v16Tagged(t *testing.T) []byte {
 	doc, work, reads := vTaggedPDF(20000, 200, 250)
 	if work <= 1<<30 || work > objStmWorkLimit || reads > objStmPairReadsLimit {
 		t.Fatalf("tagged: ObjStm ажил %d, хос² %d", work, reads)
+	}
+	if err := validate.CheckStructure(doc); err != nil {
+		t.Fatalf("tagged: CheckStructure %v", err)
 	}
 	return doc
 }
@@ -426,13 +430,14 @@ func vTaggedPDF(paras, perStream, altLen int) (doc []byte, work, reads int64) {
 	return b.Bytes(), work, reads
 }
 
-// vAltText — n урттай, мөр бүрд өөр /Alt текст (шахагдахдаа бодит текст шиг).
+// vAltText — n урттай, мөр бүрд өөр /Alt текст: үгс + элементийн sha256 hex (бодит текст шиг шахагдана — CheckStructure-ийн
+// 16×len(doc) уншилтын төсөвт багтана; хэт давтагдсан текст 16 дахиас илүү шахагдана).
 func vAltText(i, n int) string {
 	words := []string{"contract", "party", "clause", "amount", "date", "signature", "payment", "term", "notice", "annex"}
 	var b bytes.Buffer
 	for k := 0; b.Len() < n; k++ {
-		b.WriteString(words[(i*7+k*3+k*k)%len(words)])
-		b.WriteByte(' ')
+		sum := sha256.Sum256([]byte(strconv.Itoa(i*131 + k)))
+		fmt.Fprintf(&b, "%s %x ", words[(i*7+k*3+k*k)%len(words)], sum[:6])
 	}
 	return b.String()[:n]
 }
