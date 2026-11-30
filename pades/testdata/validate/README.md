@@ -124,7 +124,7 @@
   | `dss-tsa-revoked-after-signing` | TSA `revoked` at T+3s (after genTime) | same — a revoked TSA key can write any genTime, so the revocation time does not matter |
   | `dss-tsa-no-revocation` | TSA OCSP and 04 CRLs removed | TSA status undetermined → `revocation_unavailable` (timestamp still trusted) → `indeterminate` |
   | `dss-tsa-crl-only` | TSA OCSP removed, clean 04 CRL kept | TSA `good` via CRL → `valid` |
-  | `objstm-chunked-large` | tagged PDF (200 pages, 20 000 `/StructElem` P elements with a 250-character `/Alt`, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | Σ pairs × length ≈ 1.3 GiB > the v14 bound of 1 GiB, ≤ 200 × 32 MiB; Σ pairs² ≈ 4·10^6 ≤ 2^26 → parsed, signature report (v15: `PDF_INVALID`) |
+  | `objstm-chunked-large` | tagged PDF (200 pages, 20 000 `/StructElem` P elements with a 250-character `/Alt`, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | Σ pairs × length > the v14 bound of 1 GiB but ≤ 200 × 32 MiB; Σ pairs² ≈ 4·10^6 ≤ 2^26 → parsed, signature report (v15: `PDF_INVALID`) |
   | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 000 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | Σ pairs × length = 6.72·10^9 > 200 × 32 MiB → `PDF_INVALID` |
   | `objstm-pair-reads-over-bound` | `objstm-many-members` shape with 8 193 members | Σ pairs² = 8193² > 2^26 → `PDF_INVALID` (8 192 is accepted) |
 
