@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.32.1 — 2026-12-01
+
+Patch release: two hardening fixes; no API change. Inputs produced by the CA and well-formed PDFs behave as before.
+
+### Security
+
+- **«My QR» strict JSON (`VerifyQRPresentation`):** the presentation JWS is now read with the same JSON rules as the
+  Swift / Kotlin / Java / .NET / TypeScript SDKs, so the same signed bytes get the same decision everywhere:
+  - an unpaired UTF-16 surrogate escape is never accepted (encoding/json silently turned it into U+FFFD) — in a string
+    that is read, the code of that place (`fields` / `data` / `source` → `QR_DATA_INVALID`, claim →
+    `QR_CLAIMS_INVALID`, header → `QR_HEADER_INVALID`); in an unknown claim → `QR_JWS_MALFORMED` after the claim checks;
+  - at most 64 nested arrays / objects in the header and the payload, the outer object included (was 10000);
+  - `data.fields` keys follow the CA's key rule: U+FFFD (literal or escaped) is rejected.
+  Presentations composed by the CA still verify (`TestQRVectors`, `TestQRVectorsFile`). Tests: `qr_strict_test.go`.
+- **Bounded `/Pages` tree walk (`Prepare`, `SealPDF`, `SuggestPlacement`):** the page-tree walk had depth and page
+  limits but no bound on the number of nodes, so a malformed tree that references its own nodes could make these calls
+  run practically forever. One shared walker now enters at most 2^18 nodes per walk (one more → `PDF_INVALID`) and stops
+  as soon as the page limit or the requested page is reached. Every tree within the bound gives the same result as
+  before (nodes are not deduplicated); `ValidatePDF` is unchanged; golden vectors unchanged. Tests:
+  `pades/internal/core/pagetree_test.go`.
+
 ## v0.32.0 — 2026-11-27
 
 ### Security
