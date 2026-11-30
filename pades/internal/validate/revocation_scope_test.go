@@ -75,6 +75,67 @@ func idpExt(uris []string, user, ca, someReasons, indirect bool) pkix.Extension 
 	return pkix.Extension{Id: oidExtIssuingDistPoint, Critical: true, Value: b.BytesOrPanic()}
 }
 
+// dpFullURI / dpRelCN — DistributionPointName: fullName [0] { URI } эсвэл nameRelativeToCRLIssuer [1] { CN=cn }.
+func dpFullURI(u string) []byte {
+	var b cryptobyte.Builder
+	b.AddASN1(cbasn1.Tag(0).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) {
+		b.AddASN1(cbasn1.Tag(6).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes([]byte(u)) })
+	})
+	return b.BytesOrPanic()
+}
+
+func dpRelCN(cn string) []byte {
+	var b cryptobyte.Builder
+	b.AddASN1(cbasn1.Tag(1).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) {
+		b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+			b.AddASN1ObjectIdentifier(asn1.ObjectIdentifier{2, 5, 4, 3})
+			b.AddASN1(cbasn1.UTF8String, func(b *cryptobyte.Builder) { b.AddBytes([]byte(cn)) })
+		})
+	})
+	return b.BytesOrPanic()
+}
+
+// cdp — CRL Distribution Points-ийн нэг DP: name (DistributionPointName DER), reasons, cRLIssuer.
+type cdp struct {
+	name               []byte
+	reasons, crlIssuer bool
+}
+
+// cdpExt — гэрчилгээний CRL Distribution Points өргөтгөл (raw).
+func cdpExt(dps ...cdp) pkix.Extension {
+	var b cryptobyte.Builder
+	b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+		for _, d := range dps {
+			b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+				b.AddASN1(cbasn1.Tag(0).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes(d.name) })
+				if d.reasons {
+					b.AddASN1(cbasn1.Tag(1).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes([]byte{0x06, 0x40}) })
+				}
+				if d.crlIssuer {
+					b.AddASN1(cbasn1.Tag(2).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) {
+						b.AddASN1(cbasn1.Tag(6).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes([]byte("http://other.pki.test")) })
+					})
+				}
+			})
+		}
+	})
+	return pkix.Extension{Id: oidExtCRLDistPoints, Value: b.BytesOrPanic()}
+}
+
+// idpRaw — IDP: dpName (DistributionPointName DER, nil — алга), attrOnly — onlyContainsAttributeCerts.
+func idpRaw(dpName []byte, attrOnly bool) pkix.Extension {
+	var b cryptobyte.Builder
+	b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+		if dpName != nil {
+			b.AddASN1(cbasn1.Tag(0).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes(dpName) })
+		}
+		if attrOnly {
+			b.AddASN1(cbasn1.Tag(5).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddUint8(0xff) })
+		}
+	})
+	return pkix.Extension{Id: oidExtIssuingDistPoint, Critical: true, Value: b.BytesOrPanic()}
+}
+
 func tCRLWith(t *testing.T, signer *tCA, exts []pkix.Extension, entries ...x509.RevocationListEntry) *x509.RevocationList {
 	t.Helper()
 	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: time.Now(),
@@ -113,6 +174,21 @@ func TestCRLScopeOf(t *testing.T) {
 	withCRLSign := *noCRLSign.cert
 	withCRLSign.KeyUsage |= x509.KeyUsageCRLSign
 	noCRLSignCRL := tCRLWith(t, &tCA{cert: &withCRLSign, key: noCRLSign.key}, nil)
+	withCDP := func(dps ...cdp) *x509.Certificate {
+		return tIssue(t, a, &x509.Certificate{Subject: pkix.Name{CommonName: "leaf with raw CDP"}, KeyUsage: x509.KeyUsageDigitalSignature,
+			ExtraExtensions: []pkix.Extension{cdpExt(dps...)}}).cert
+	}
+	relLeaf := withCDP(cdp{name: dpRelCN("CRL1")})
+	issuerDPLeaf := withCDP(cdp{name: dpFullURI(crlURL), crlIssuer: true})
+	reasonsLeaf := withCDP(cdp{name: dpFullURI(crlURL), reasons: true})
+	mixedLeaf := withCDP(cdp{name: dpFullURI(crlURL), reasons: true}, cdp{name: dpFullURI("http://crl.pki.test/full.crl")})
+	// Үндэсний MNICA-2022 / MNRCA-2021 CRL-ийн хэлбэр (2026-12-01-нд шалгасан): зөвхөн AKI + CRL Number, IDP-гүй, critical
+	// өргөтгөлгүй; мөр бүрд non-critical Invalidity Date.
+	nationalShape := tCRLWith(t, a, nil,
+		x509.RevocationListEntry{SerialNumber: big.NewInt(9001), RevocationTime: time.Now().Add(-48 * time.Hour),
+			ExtraExtensions: []pkix.Extension{{Id: oidEntryInvalidityDate, Value: invalidity}}},
+		x509.RevocationListEntry{SerialNumber: big.NewInt(9002), RevocationTime: time.Now().Add(-47 * time.Hour),
+			ExtraExtensions: []pkix.Extension{{Id: oidEntryInvalidityDate, Value: invalidity}}})
 	for _, c := range []struct {
 		name         string
 		crl          *x509.RevocationList
@@ -139,6 +215,15 @@ func TestCRLScopeOf(t *testing.T) {
 		{"entry certificateIssuer (indirect)", tCRLWith(t, a, nil, entry(pkix.Extension{Id: oidEntryCertIssuer, Critical: true, Value: []byte{0x30, 0x00}})), leaf.cert, a.cert, CRLOutOfScope},
 		{"issuer without cRLSign", noCRLSignCRL, noCRLSignLeaf.cert, noCRLSign.cert, CRLOutOfScope},
 		{"other issuer", tCRLWith(t, root, nil), leaf.cert, a.cert, CRLOutOfScope},
+		{"national CRL shape (AKI, CRL Number, entries with invalidityDate)", nationalShape, leaf.cert, a.cert, CRLComplete},
+		{"IDP onlyContainsAttributeCerts", tCRLWith(t, a, []pkix.Extension{idpRaw(nil, true)}), leaf.cert, a.cert, CRLOutOfScope},
+		{"IDP nameRelativeToCRLIssuer = CDP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpRelCN("CRL1"), false)}), relLeaf, a.cert, CRLComplete},
+		{"IDP nameRelativeToCRLIssuer ≠ CDP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpRelCN("CRL2"), false)}), relLeaf, a.cert, CRLOutOfScope},
+		{"IDP name matches only a cRLIssuer DP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpFullURI(crlURL), false)}), issuerDPLeaf, a.cert, CRLOutOfScope},
+		{"IDP name matches a reasons-limited DP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpFullURI(crlURL), false)}), reasonsLeaf, a.cert, CRLPartial},
+		{"IDP name matches the full DP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpFullURI("http://crl.pki.test/full.crl"), false)}), mixedLeaf, a.cert, CRLComplete},
+		{"no IDP, every DP reasons-limited", tCRLWith(t, a, nil), reasonsLeaf, a.cert, CRLPartial},
+		{"no IDP, one DP not reasons-limited", tCRLWith(t, a, nil), mixedLeaf, a.cert, CRLComplete},
 	} {
 		if got := CRLScopeOf(c.crl, c.cert, c.issuer); got != c.want {
 			t.Errorf("%s: %d, хүлээсэн %d", c.name, got, c.want)
@@ -171,9 +256,9 @@ func TestCRLRevokedIn(t *testing.T) {
 		{"out of scope", listed(1), CRLOutOfScope, false},
 		{"complete, not listed", tCRLWith(t, a, nil), CRLComplete, false},
 	} {
-		got, ok := CRLRevokedIn(c.crl, leaf.cert, c.scope)
-		if ok != c.want || ok && !got.Equal(at) {
-			t.Errorf("%s: %v %v", c.name, got, ok)
+		got, reason, ok := CRLRevokedIn(c.crl, leaf.cert, c.scope)
+		if ok != c.want || ok && (!got.Equal(at) || reason != 1) {
+			t.Errorf("%s: %v %d %v", c.name, got, reason, ok)
 		}
 	}
 }
@@ -232,6 +317,9 @@ func TestValidatePDFTSARevocation(t *testing.T) {
 	p := newPKI(t)
 	signed := signPDF(t, minimalPDF(t), p.leaf, []*x509.Certificate{p.issuing.cert}, tsaServer(t, p.tsa, p.issuing.cert))
 	signerGood := CertStatus{Issued: true}
+	revokedTSA := func(d time.Duration, reason int) CertStatus {
+		return CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(d), Reason: reason}
+	}
 	for _, c := range []struct {
 		name     string
 		tsa      CertStatus
@@ -240,8 +328,13 @@ func TestValidatePDFTSARevocation(t *testing.T) {
 		trusted  bool
 	}{
 		{"TSA good", CertStatus{Issued: true}, Valid, nil, true},
-		{"TSA revoked before the token", CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(-24 * time.Hour)}, Indeterminate, []string{ProblemTimestampInvalid}, false},
-		{"TSA revoked after the token", CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(time.Hour)}, Indeterminate, []string{ProblemTimestampInvalid}, false},
+		{"TSA revoked before the token (cessationOfOperation)", revokedTSA(-24*time.Hour, ReasonCessationOfOperation), Indeterminate, []string{ProblemTimestampInvalid}, false},
+		{"TSA revoked after the token, keyCompromise", revokedTSA(time.Hour, 1), Indeterminate, []string{ProblemTimestampInvalid}, false},
+		{"TSA revoked after the token, cACompromise", revokedTSA(time.Hour, 2), Indeterminate, []string{ProblemTimestampInvalid}, false},
+		{"TSA revoked after the token, unspecified / no reason", revokedTSA(time.Hour, 0), Indeterminate, []string{ProblemTimestampInvalid}, false},
+		{"TSA revoked after the token, affiliationChanged", revokedTSA(time.Hour, ReasonAffiliationChanged), Valid, nil, true},
+		{"TSA revoked after the token, superseded", revokedTSA(time.Hour, ReasonSuperseded), Valid, nil, true},
+		{"TSA revoked after the token, cessationOfOperation", revokedTSA(time.Hour, ReasonCessationOfOperation), Valid, nil, true},
 		{"TSA status unknown", CertStatus{}, Indeterminate, []string{ProblemRevocationUnknown}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -254,5 +347,58 @@ func TestValidatePDFTSARevocation(t *testing.T) {
 				t.Fatalf("timestamp %+v signing_time %v", s.Timestamp, s.SigningTime)
 			}
 		})
+	}
+}
+
+// TestValidatePDFTSAKeptSignerRevocation — TSA-ийн гэрчилгээ genTime-аас хойш cessationOfOperation-оор цуцлагдсан ч цагийн
+// тэмдэг хүчинтэй тул зурагчийн цуцлалт токены цагтай харьцуулагдана: хойш → revoked_after_signing, өмнө → revoked.
+func TestValidatePDFTSAKeptSignerRevocation(t *testing.T) {
+	p := newPKI(t)
+	signed := signPDF(t, minimalPDF(t), p.leaf, []*x509.Certificate{p.issuing.cert}, tsaServer(t, p.tsa, p.issuing.cert))
+	tsa := CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(time.Hour), Reason: ReasonCessationOfOperation}
+	for _, c := range []struct {
+		name    string
+		signer  time.Duration
+		want    Indication
+		problem string
+	}{
+		{"signer revoked after the token", 30 * time.Minute, Valid, ProblemRevokedAfter},
+		{"signer revoked before the token", -time.Hour, Invalid, ProblemRevoked},
+	} {
+		st := fakeStatus{st: CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(c.signer)}, tsa: &tsa}
+		s := only(t, mustPDF(t, p.validator(st), signed))
+		if s.Indication != c.want || !slices.Equal(s.Problems, []string{c.problem}) || s.Timestamp == nil || !s.Timestamp.Trusted {
+			t.Errorf("%s: %s %v %+v", c.name, s.Indication, s.Problems, s.Timestamp)
+		}
+	}
+}
+
+// TestCertStatusAddRevocation — DSS/онлайн цуцалсан нотолгооны нэгтгэл: хамгийн эрт цаг, benign бус шалтгаан давамгай.
+func TestCertStatusAddRevocation(t *testing.T) {
+	t0 := time.Date(2026, 10, 14, 4, 0, 0, 0, time.UTC)
+	var s CertStatus
+	s.AddRevocation(t0.Add(2*time.Hour), ReasonCessationOfOperation)
+	s.AddRevocation(t0.Add(time.Hour), ReasonSuperseded)
+	if !s.Revoked || !s.RevokedAt.Equal(t0.Add(time.Hour)) || !benignReason(s.Reason) {
+		t.Fatalf("benign: %+v", s)
+	}
+	s.AddRevocation(t0.Add(3*time.Hour), 1) // keyCompromise хожуу ч давамгай
+	s.AddRevocation(t0.Add(4*time.Hour), ReasonSuperseded)
+	if !s.RevokedAt.Equal(t0.Add(time.Hour)) || s.Reason != 1 {
+		t.Fatalf("keyCompromise: %+v", s)
+	}
+	gen := t0
+	for _, c := range []struct {
+		at     time.Duration
+		reason int
+		want   bool
+	}{
+		{time.Second, ReasonAffiliationChanged, true}, {time.Second, ReasonSuperseded, true}, {time.Second, ReasonCessationOfOperation, true},
+		{0, ReasonCessationOfOperation, false}, {-time.Second, ReasonCessationOfOperation, false},
+		{time.Second, 0, false}, {time.Second, 1, false}, {time.Second, 2, false}, {time.Second, 6, false}, {time.Second, 9, false},
+	} {
+		if got := BenignTSARevocation(gen.Add(c.at), c.reason, gen); got != c.want {
+			t.Errorf("BenignTSARevocation(%v, %d) = %v", c.at, c.reason, got)
+		}
 	}
 }

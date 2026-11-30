@@ -3,11 +3,14 @@ package validate
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gerege-systems/pdf"
 )
 
 // ObjStm-ийн гишүүн хайлтын ажлын хил (maxObjStmWork = 200 × maxObjStmBytes, corpus v16): хилийн яг доорх дайсагнасан
@@ -65,32 +68,100 @@ func headerHeavy(n int) ([]byte, int, int64) {
 	return data, hdr.Len(), int64(n) * int64(len(data))
 }
 
-// inflateHeavy — 200 гишүүн, өгөгдөл ~size байт: гишүүд төгсгөлд (хайлт бүр бараг бүх stream-ийг задална), дунд нь хоосон зай.
-func inflateHeavy(n, size int) ([]byte, int, int64) {
-	var hdr bytes.Buffer
-	for i := range n {
-		fmt.Fprintf(&hdr, "%d %d ", i+2, 0)
+// fillData — n байт: blank (зай), alpha8 (8 үсгийн цагаан толгойноос санамсаргүй, ~2.7:1 шахагдана), random (шахагдахгүй).
+func fillData(kind string, n int) []byte {
+	b := make([]byte, n)
+	switch kind {
+	case "blank":
+		for i := range b {
+			b[i] = ' '
+		}
+	case "alpha8":
+		_, _ = rand.Read(b)
+		for i := range b {
+			b[i] = "abcdefgh"[b[i]&7]
+		}
+	default:
+		_, _ = rand.Read(b)
+		for i := range b {
+			if b[i] == '0' || b[i] == ' ' { // гишүүний «0 »-тэй андуурагдахгүй (offset нь тодорхой)
+				b[i] = 'x'
+			}
+		}
 	}
-	head := hdr.Len()
-	hdr.Reset()
-	gap := size - head - 2*n - 32*n
-	for i := range n {
+	return b
+}
+
+// endHeavy — pairs гишүүн, бүгд size байт өгөгдлийн төгсгөлд, дунд нь kind төрлийн дүүргэлт.
+func endHeavy(kind string, pairs, size int) ([]byte, int) {
+	var hdr bytes.Buffer
+	gap := size - 32*pairs - 2*pairs
+	for i := range pairs {
 		fmt.Fprintf(&hdr, "%d %d ", i+2, gap+2*i)
 	}
-	h := hdr.Bytes()
-	h = append(h, bytes.Repeat([]byte(" "), head+32*n-len(h))...) // толгойн урт тогтмол
-	data := append(append(h, bytes.Repeat([]byte(" "), gap)...), bytes.Repeat([]byte("0 "), n)...)
-	return data, len(h), int64(n) * int64(len(data))
+	h := append(hdr.Bytes(), bytes.Repeat([]byte(" "), 32*pairs-hdr.Len())...)
+	data := append(append(h, fillData(kind, gap)...), bytes.Repeat([]byte("0 "), pairs)...)
+	return data, len(h)
+}
+
+// readerWork — уншигчийн (gerege-systems/pdf) бодит ажил: Extract-ийн давталт шиг xref-ийн объект бүрийг resolve
+// (CheckStructure-гүй — хилээс дээш хэлбэрийг ч хэмжинэ).
+func readerWork(doc []byte) (d time.Duration) {
+	start := time.Now()
+	defer func() {
+		_ = recover()
+		d = time.Since(start)
+	}()
+	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	if err != nil {
+		return
+	}
+	for _, x := range r.Xref() {
+		r.Resolve(x.Ptr(), x.Ptr())
+	}
+	return
+}
+
+// TestObjStmWorkCalibrate — TEMPORARY: CI-д уншигчийн хугацааг хэмжиж хилийг тогтооно (-race-гүй).
+func TestObjStmWorkCalibrate(t *testing.T) {
+	if raceEnabled {
+		t.Skip("-race")
+	}
+	for _, c := range []struct {
+		kind        string
+		pairs, size int
+		pad         int
+	}{
+		{"blank", 200, 24 << 20, 2100 << 10},
+		{"alpha8", 200, 8 << 20, 0},
+		{"alpha8", 100, 16 << 20, 0},
+		{"random", 200, 8 << 20, 0},
+		{"random", 50, 8 << 20, 0},
+	} {
+		data, first := endHeavy(c.kind, c.pairs, c.size)
+		doc := objStmPDF(data, first, c.pairs, c.pad)
+		posSum := int64(0)
+		for i := range c.pairs {
+			posSum += int64(first + c.size - 32*c.pairs - 2*c.pairs + 2*i)
+		}
+		comp := len(doc)
+		d := readerWork(doc)
+		t.Logf("CAL %s pairs=%d n=%d doc=%d posSum=%d L*c=%d time=%v", c.kind, c.pairs, len(data), comp, posSum,
+			(posSum/int64(len(data)))*int64(comp), d)
+	}
+	for _, n := range []int{2048, 4096, 5792, 8192} {
+		data, first, _ := headerHeavy(n)
+		t.Logf("CAL header-heavy n=%d pairs²=%d time=%v", n, n*n, readerWork(objStmPDF(data, first, n, 0)))
+	}
+	// /Extends гинж: 8 stream × 512 гишүүн (64 × 512-ийн бодит ажил минут болно).
+	t.Logf("CAL extends-chain 8x512 reader work %v", readerWork(extendsChainPDF(8, 512)))
 }
 
 func TestObjStmWorkBoundary(t *testing.T) {
-	// Токенчлол (maxObjStmPairReads = 2^26): ганц ObjStm-д 8192 гишүүн — хил дээр; 8193 — татгалзана.
-	const n = 8192 // n² = maxObjStmPairReads
-	at, first, w := headerHeavy(n)
+	// Токенчлол (maxObjStmPairReads = 2^25): ганц ObjStm-д 5792 гишүүн — хил дээр (5792² ≤ 2^25); 5793 — татгалзана.
+	const n = 5792
+	at, first, _ := headerHeavy(n)
 	over, overFirst, _ := headerHeavy(n + 1)
-	if w > maxObjStmWork {
-		t.Fatalf("header-heavy ажил %d > maxObjStmWork", w)
-	}
 	if err := CheckStructure(objStmPDF(over, overFirst, n+1, 0)); !errors.Is(err, ErrStructure) {
 		t.Fatalf("хос² хилээс дээш (n=%d): %v", n+1, err)
 	}
@@ -98,38 +169,75 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	if err := CheckStructure(doc); err != nil {
 		t.Fatalf("хос² хил дээр (n=%d): %v", n, err)
 	}
-	// Задлалт (maxObjStmWork = 200 × 32 MiB): 200 гишүүн × ~32 MiB — хил дээр; 201 гишүүн — татгалзана. 16×len(doc)
-	// уншилтын төсөвт 2.1 MiB тайлбар.
-	size := maxObjStmBytes - 64<<10
-	data, ifirst, iw := inflateHeavy(maxObjStmMembers, size)
-	odata, ofirst, ow := inflateHeavy(maxObjStmMembers+1, size)
-	if iw > maxObjStmWork || ow <= maxObjStmWork {
-		t.Fatalf("inflate хэлбэр %d / %d", iw, ow)
-	}
-	if err := CheckStructure(objStmPDF(odata, ofirst, maxObjStmMembers+1, 2100<<10)); !errors.Is(err, ErrStructure) {
-		t.Fatalf("задлалтын хилээс дээш: %v", err)
-	}
-	idoc := objStmPDF(data, ifirst, maxObjStmMembers, 2100<<10)
-	if err := CheckStructure(idoc); err != nil {
-		t.Fatalf("задлалтын хил дээр: %v", err)
+	// /Extends гинж (64 × 512, бүх xref эхний stream рүү; Σ хос² = 2^24 хилд багтана) — уншигчид минут болох ажил: xref-ийн
+	// заасан ObjStm /Extends-тэй тул CheckStructure хурдан татгалзана.
+	chain := extendsChainPDF(64, 512)
+	start := time.Now()
+	_, err := Extract(chain)
+	if d := time.Since(start); !errors.Is(err, ErrStructure) || d > 5*time.Second {
+		t.Fatalf("/Extends гинж: %v (%v)", err, d)
 	}
 	if raceEnabled {
 		t.Skip("-race: уншигчийн бодит хугацааг хэмжихгүй (CheckStructure-ийн хил шалгагдсан)")
 	}
-	// Хил дээрх хамгийн хүнд хоёр хэлбэрийн уншигчийн бодит хугацаа (CI, 2026-12-01: ~10 с, ~3 с).
-	for _, c := range []struct {
-		name string
-		doc  []byte
-	}{{fmt.Sprintf("header-heavy n=%d", n), doc}, {"inflate-heavy 200 × 32 MiB", idoc}} {
-		start := time.Now()
-		_, err := Extract(c.doc)
-		d := time.Since(start)
-		t.Logf("%s: Extract %v (%v)", c.name, d, err)
-		if !errors.Is(err, ErrNoSignature) {
-			t.Errorf("%s: %v", c.name, err)
-		}
-		if d > time.Minute {
-			t.Errorf("%s: %v > 1m", c.name, d)
-		}
+	start = time.Now()
+	_, err = Extract(doc)
+	d := time.Since(start)
+	t.Logf("header-heavy n=%d: Extract %v (%v)", n, d, err)
+	if !errors.Is(err, ErrNoSignature) || d > 30*time.Second {
+		t.Errorf("header-heavy n=%d: %v (%v)", n, err, d)
 	}
+}
+
+// extendsChainPDF — chain ObjStm (FlateDecode), stream k нь k+1-ийг /Extends-ээр заана; stream k-д объект
+// 2+k·members … (members ширхэг), харин xref-ийн бүх type-2 мөр ЭХНИЙ stream рүү заана (уншигч дугаараар хайж, олоогүй
+// бол /Extends-ийг дагана — хайлт бүрд гинжийн k+1 stream-ийг задалж токенчилно).
+func extendsChainPDF(chain, members int) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	o1 := b.Len()
+	b.WriteString("1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	total := chain * members
+	stmBase := total + 2 // stream k = stmBase + k
+	offs := make([]int, chain)
+	for k := range chain {
+		var hdr, body bytes.Buffer
+		for i := range members {
+			fmt.Fprintf(&hdr, "%d %d ", 2+k*members+i, body.Len())
+			body.WriteString("0 ")
+		}
+		var z bytes.Buffer
+		zw := zlib.NewWriter(&z)
+		_, _ = zw.Write(append(hdr.Bytes(), body.Bytes()...))
+		_ = zw.Close()
+		ext := ""
+		if k+1 < chain {
+			ext = fmt.Sprintf(" /Extends %d 0 R", stmBase+k+1)
+		}
+		offs[k] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n<< /Type /ObjStm /N %d /First %d%s /Filter /FlateDecode /Length %d >>\nstream\n", stmBase+k, members, hdr.Len(), ext, z.Len())
+		b.Write(z.Bytes())
+		b.WriteString("\nendstream\nendobj\n")
+	}
+	x := b.Len()
+	var rows bytes.Buffer
+	row := func(typ byte, f2, f3 int) {
+		rows.WriteByte(typ)
+		rows.Write([]byte{byte(f2 >> 24), byte(f2 >> 16), byte(f2 >> 8), byte(f2)})
+		rows.Write([]byte{byte(f3 >> 16), byte(f3 >> 8), byte(f3)})
+	}
+	row(0, 0, 0)
+	row(1, o1, 0)
+	for i := range total {
+		row(2, stmBase, i)
+	}
+	for k := range chain {
+		row(1, offs[k], 0)
+	}
+	row(1, x, 0)
+	size := stmBase + chain + 1
+	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /XRef /Size %d /Root 1 0 R /W [1 4 3] /Length %d >>\nstream\n", size-1, size, rows.Len())
+	b.Write(rows.Bytes())
+	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", x)
+	return b.Bytes()
 }

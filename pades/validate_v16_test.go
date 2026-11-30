@@ -13,7 +13,9 @@ import (
 	"encoding/asn1"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,35 +45,47 @@ func v16Cases() []vCase {
 		return vCase{Name: name, Input: "validate/input/" + name + ".pdf", Offline: true}
 	}
 	return []vCase{
-		in("dss-crl-idp-user-certs"),        // IDP: DP = иргэний CDP, onlyContainsUserCerts → valid
-		in("dss-crl-noncritical-ext"),       // үл мэдэх non-critical өргөтгөл → valid
-		in("dss-crl-idp-ca-certs"),          // IDP onlyContainsCACerts → indeterminate
-		in("dss-crl-idp-other-dp"),          // IDP DP өөр URI → indeterminate
-		in("dss-crl-idp-some-reasons"),      // IDP onlySomeReasons → indeterminate (good-ийн нотолгоо биш)
-		in("dss-crl-idp-indirect"),          // IDP indirectCRL → indeterminate
-		in("dss-crl-delta"),                 // Delta CRL Indicator (цэвэр) → indeterminate
-		in("dss-crl-delta-revoked"),         // цэвэр бүрэн CRL + иргэнийг агуулсан delta → invalid / revoked
-		in("dss-crl-unknown-critical"),      // үл мэдэх critical өргөтгөл → indeterminate
-		in("dss-ocsp-delegated"),            // 04-ийн responder: OCSPSigning, nocheck, producedAt-д хүчинтэй → valid
-		in("dss-ocsp-delegated-nocheck"),    // nocheck-гүй → indeterminate
-		in("dss-ocsp-delegated-no-eku"),     // OCSPSigning-гүй → indeterminate
-		in("dss-ocsp-delegated-expired"),    // responder 2026-06-01-нд дууссан (producedAt-аас өмнө) → indeterminate
-		in("dss-ocsp-delegated-other-ca"),   // 05-ийн олгосон responder → indeterminate
-		in("dss-tsa-revoked"),               // TSA revoked T−1ц → timestamp_invalid
-		in("dss-tsa-revoked-after-signing"), // TSA revoked T+3с (genTime-аас хойш) → timestamp_invalid
-		in("dss-tsa-no-revocation"),         // TSA-ийн нотолгоо алга → revocation_unavailable
-		in("dss-tsa-crl-only"),              // TSA-д зөвхөн цэвэр 04 CRL → valid
-		in("objstm-chunked-large"),          // 200 хуудас, 20k /Alt-тай tag объект, ObjStm бүр 200 гишүүн, B-B → задарна
-		in("objstm-work-over-bound"),        // 1000 гишүүн × ~6.7 MB: Σ хос × урт > 200 × 32 MiB → PDF_INVALID
-		in("objstm-pair-reads-over-bound"),  // ганц ObjStm 8193 гишүүн: Σ хос² > 2^26 → PDF_INVALID
+		in("dss-crl-idp-user-certs"),                    // IDP: DP = иргэний CDP, onlyContainsUserCerts → valid
+		in("dss-crl-noncritical-ext"),                   // үл мэдэх non-critical өргөтгөл → valid
+		in("dss-crl-idp-ca-certs"),                      // IDP onlyContainsCACerts → indeterminate
+		in("dss-crl-idp-other-dp"),                      // IDP DP өөр URI → indeterminate
+		in("dss-crl-idp-some-reasons"),                  // IDP onlySomeReasons → indeterminate (good-ийн нотолгоо биш)
+		in("dss-crl-idp-indirect"),                      // IDP indirectCRL → indeterminate
+		in("dss-crl-delta"),                             // Delta CRL Indicator (цэвэр) → indeterminate
+		in("dss-crl-delta-revoked"),                     // цэвэр бүрэн CRL + иргэнийг агуулсан delta → invalid / revoked
+		in("dss-crl-unknown-critical"),                  // үл мэдэх critical өргөтгөл → indeterminate
+		in("dss-crl-national-shape"),                    // үндэсний CRL-ийн хэлбэр: AKI + CRL Number, мөрүүд non-critical invalidityDate → valid
+		in("dss-ocsp-delegated"),                        // 04-ийн responder: OCSPSigning, nocheck, producedAt-д хүчинтэй → valid
+		in("dss-ocsp-delegated-nocheck"),                // nocheck-гүй → indeterminate
+		in("dss-ocsp-delegated-no-eku"),                 // OCSPSigning-гүй → indeterminate
+		in("dss-ocsp-delegated-expired"),                // responder 2026-06-01-нд дууссан (producedAt-аас өмнө) → indeterminate
+		in("dss-ocsp-delegated-other-ca"),               // 05-ийн олгосон responder → indeterminate
+		in("dss-tsa-revoked"),                           // TSA revoked T−1ц → timestamp_invalid
+		in("dss-tsa-revoked-after-signing"),             // TSA revoked T+3с keyCompromise (genTime-аас хойш) → timestamp_invalid
+		in("dss-tsa-revoked-after-signing-affiliation"), // TSA revoked T+3с affiliationChanged → timestamp хэвээр, valid
+		in("dss-tsa-revoked-after-signing-superseded"),  // superseded → valid
+		in("dss-tsa-revoked-after-signing-cessation"),   // cessationOfOperation → valid
+		in("dss-tsa-revoked-before-cessation"),          // TSA revoked T (genTime-аас өмнө) cessationOfOperation → timestamp_invalid
+		in("dss-tsa-no-revocation"),                     // TSA-ийн нотолгоо алга → revocation_unavailable
+		in("dss-tsa-crl-only"),                          // TSA-д зөвхөн цэвэр 04 CRL → valid
+		in("objstm-chunked-large"),                      // 200 хуудас, 20k /Alt-тай tag объект, ObjStm бүр 200 гишүүн, B-B → задарна
+		in("objstm-work-over-bound"),                    // 1000 гишүүн × ~6.7 MB: Σ хос × урт > 200 × 32 MiB → PDF_INVALID
+		in("objstm-pair-reads-over-bound"),              // ганц ObjStm 8193 гишүүн: Σ хос² > 2^26 → PDF_INVALID
 	}
 }
 
-// objStmWorkLimit, objStmPairReadsLimit — validate.maxObjStmWork (200 × 32 MiB), maxObjStmPairReads (2^26); README v16.
+// objStmWorkLimit, objStmPairReadsLimit, objStmCompressedWeight — validate.maxObjStmWork, maxObjStmPairReads,
+// objStmCompressedWeight (README v16).
 const (
-	objStmWorkLimit      = 200 * (32 << 20)
-	objStmPairReadsLimit = 1 << 26
+	objStmWorkLimit        = 1 << 31
+	objStmPairReadsLimit   = 1 << 25
+	objStmCompressedWeight = 4
 )
+
+// objStmStats — урьдчилсан шалгалтын ObjStm-ийн ажил (validate.chargeObjStm-тэй ижил): posSum = Σ First + offset,
+// lc = Σ ⌊posSum_s / n_s⌋ × c_s, work = posSum + objStmCompressedWeight × lc, reads = Σ гишүүн²; v15 — v14/v15-ийн
+// ажил Σ гишүүн × задалсан урт (≤ 1 GiB).
+type objStmStats struct{ posSum, lc, work, reads, v15 int64 }
 
 func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 	t.Helper()
@@ -125,6 +139,19 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		}
 		return out
 	}
+	tsaReason := func(reason int, revokedAt time.Time) []byte {
+		out, err := ocsp.CreateResponse(p.ca04.cert, p.ca04.cert, ocsp.Response{Status: ocsp.Revoked, SerialNumber: tsa.SerialNumber,
+			ThisUpdate: fresh, NextUpdate: fresh.Add(day), RevokedAt: revokedAt, RevocationReason: reason, IssuerHash: crypto.SHA1}, p.ca04.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	invalidity, _ := asn1.Marshal(T.Add(-50 * day))
+	national := func(serial int64) x509.RevocationListEntry {
+		return x509.RevocationListEntry{SerialNumber: big.NewInt(serial), RevocationTime: T.Add(-49 * day),
+			ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 24}, Value: invalidity}}}
+	}
 	tsaOCSP := func(status int, revokedAt time.Time) []byte {
 		return tOCSP(t, p, p.ca04.cert, tsa.SerialNumber, status, fresh, fresh.Add(day), revokedAt)
 	}
@@ -139,6 +166,7 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		"dss-crl-delta":            citCRL(crl(p.ca04, []pkix.Extension{delta})),
 		"dss-crl-delta-revoked":    citCRL(clean04, crl(p.ca04, []pkix.Extension{delta}, citRevoked)),
 		"dss-crl-unknown-critical": citCRL(crl(p.ca04, []pkix.Extension{{Id: unknown, Critical: true, Value: []byte{0x05, 0x00}}})),
+		"dss-crl-national-shape":   citCRL(crl(p.ca04, nil, national(900001), national(900002))),
 
 		"dss-ocsp-delegated":          citOCSP(delegated(p.ca04, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
 		"dss-ocsp-delegated-nocheck":  citOCSP(delegated(p.ca04, true, false, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
@@ -146,10 +174,14 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		"dss-ocsp-delegated-expired":  citOCSP(delegated(p.ca04, true, true, nb, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), ocsp.Good, time.Time{}, cit.SerialNumber)),
 		"dss-ocsp-delegated-other-ca": citOCSP(delegated(ca05, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
 
-		"dss-tsa-revoked":               tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(-time.Hour))),
-		"dss-tsa-revoked-after-signing": tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(3*time.Second))),
-		"dss-tsa-no-revocation":         tsaDSS(nil),
-		"dss-tsa-crl-only":              tsaDSS(nil, clean04),
+		"dss-tsa-revoked":                           tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(-time.Hour))),
+		"dss-tsa-revoked-after-signing":             tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(3*time.Second))),
+		"dss-tsa-no-revocation":                     tsaDSS(nil),
+		"dss-tsa-revoked-after-signing-affiliation": tsaDSS(tsaReason(ocsp.AffiliationChanged, T.Add(3*time.Second))),
+		"dss-tsa-revoked-after-signing-superseded":  tsaDSS(tsaReason(ocsp.Superseded, T.Add(3*time.Second))),
+		"dss-tsa-revoked-after-signing-cessation":   tsaDSS(tsaReason(ocsp.CessationOfOperation, T.Add(3*time.Second))),
+		"dss-tsa-revoked-before-cessation":          tsaDSS(tsaReason(ocsp.CessationOfOperation, T)),
+		"dss-tsa-crl-only":                          tsaDSS(nil, clean04),
 
 		"objstm-chunked-large":         vSignWith(t, p, v16Tagged(t), p.citizen, "GOLDEN TESTOV", vSigOpts{}),
 		"objstm-work-over-bound":       vObjStmEndPDF(1000, 6_720_000, 512<<10),
@@ -160,9 +192,9 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 // v16Tagged — vTaggedPDF(20000, 200, 250): хуучин 1 GiB хилийг давдаг, шинэ хоёр хилд багтдаг (уншигчид хөнгөн).
 func v16Tagged(t *testing.T) []byte {
 	t.Helper()
-	doc, work, reads := vTaggedPDF(20000, 200, 250)
-	if work <= 1<<30 || work > objStmWorkLimit || reads > objStmPairReadsLimit {
-		t.Fatalf("tagged: ObjStm ажил %d, хос² %d", work, reads)
+	doc, st := vTaggedPDF(20000, 200, 250)
+	if st.v15 <= 1<<30 || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit {
+		t.Fatalf("tagged: ObjStm ажил %+v", st)
 	}
 	if err := validate.CheckStructure(doc); err != nil {
 		t.Fatalf("tagged: CheckStructure %v", err)
@@ -310,8 +342,8 @@ func vIDPExt(uris []string, user, ca, someReasons, indirect bool) pkix.Extension
 // vTaggedPDF — бүтцийн хувьд бодит tagged PDF (гарын үсэггүй): paras/100 хуудас (FlateDecode content, MCID бүхий 100
 // мөр), StructTreeRoot → Document → Sect (хуудас бүрд) → P (MCID), ParentTree (10 хуудас тутам Kids навч), бүх толь
 // perStream гишүүнтэй FlateDecode ObjStm-д (iText 200, qpdf 100), xref stream /W [1 4 2]. altLen > 0 бол P бүр ийм урттай
-// /Alt тайлбартай. work, reads — урьдчилсан шалгалтын ObjStm-ийн ажил Σ (гишүүн × задалсан урт), Σ гишүүн².
-func vTaggedPDF(paras, perStream, altLen int) (doc []byte, work, reads int64) {
+// /Alt тайлбартай. st — урьдчилсан шалгалтын ObjStm-ийн ажил.
+func vTaggedPDF(paras, perStream, altLen int) (doc []byte, st objStmStats) {
 	pages := (paras + 99) / 100
 	const base = 7
 	pageNum := func(k int) int { return base + 3*k }
@@ -387,16 +419,24 @@ func vTaggedPDF(paras, perStream, altLen int) (doc []byte, work, reads int64) {
 	for s := 0; s < len(dictNums); s += perStream {
 		chunk := dictNums[s:min(len(dictNums), s+perStream)]
 		var hdr, body bytes.Buffer
+		var offs []int
 		for i, n := range chunk {
+			offs = append(offs, body.Len())
 			fmt.Fprintf(&hdr, "%d %d ", n, body.Len())
 			body.WriteString(objs[n])
 			body.WriteByte('\n')
 			inStm[n] = loc{next, i}
 		}
 		data := append(hdr.Bytes(), body.Bytes()...)
-		work += int64(len(chunk)) * int64(len(data))
-		reads += int64(len(chunk)) * int64(len(chunk))
 		z := zdeflate(data)
+		var pos int64
+		for _, o := range offs {
+			pos += int64(hdr.Len() + o)
+		}
+		st.posSum += pos
+		st.lc += pos / int64(len(data)) * int64(len(z))
+		st.reads += int64(len(chunk)) * int64(len(chunk))
+		st.v15 += int64(len(chunk)) * int64(len(data))
 		offsets[next] = b.Len()
 		fmt.Fprintf(&b, "%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n", next, len(chunk), hdr.Len(), len(z))
 		b.Write(z)
@@ -427,7 +467,8 @@ func vTaggedPDF(paras, perStream, altLen int) (doc []byte, work, reads int64) {
 	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n", xref, xref+1, len(z))
 	b.Write(z)
 	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", offsets[xref])
-	return b.Bytes(), work, reads
+	st.work = st.posSum + objStmCompressedWeight*st.lc
+	return b.Bytes(), st
 }
 
 // vAltText — n урттай, мөр бүрд өөр /Alt текст: үгс + элементийн sha256 hex (бодит текст шиг шахагдана — CheckStructure-ийн
@@ -455,10 +496,10 @@ func zdeflate(b []byte) []byte {
 // 1 GiB) — хоёр хилд багтаж CheckStructure-ийг давна; -race-гүй үед гарын үсэгтэй хувилбар end-to-end задарна (CI-д
 // ~10 с; -race-тэй ~2 мин тул алгасна — end-to-end-ийг корпусын objstm-chunked-large хамарна).
 func TestObjStmWorkRealisticLarge(t *testing.T) {
-	doc, work, reads := vTaggedPDF(150000, 200, 0)
-	t.Logf("tagged: %d bytes, ObjStm work %d (%.2f GiB), pair reads %d", len(doc), work, float64(work)/(1<<30), reads)
-	if work <= 1<<30 || work > objStmWorkLimit || reads > objStmPairReadsLimit || len(doc) > validate.MaxPAdESInputBytes {
-		t.Fatalf("тестийн баримт: %d байт, ажил %d, хос² %d", len(doc), work, reads)
+	doc, st := vTaggedPDF(150000, 200, 0)
+	t.Logf("tagged: %d bytes, ObjStm %+v", len(doc), st)
+	if st.v15 <= 1<<30 || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit || len(doc) > validate.MaxPAdESInputBytes {
+		t.Fatalf("тестийн баримт: %d байт, %+v", len(doc), st)
 	}
 	start := time.Now()
 	if err := validate.CheckStructure(doc); err != nil {
@@ -482,5 +523,76 @@ func TestObjStmWorkRealisticLarge(t *testing.T) {
 		return p == validate.ProblemIntegrity || p == validate.ProblemMalformed
 	}) {
 		t.Fatalf("%s %v covers=%v", s.Indication, s.Problems, s.CoversWholeDocument)
+	}
+}
+
+// tsaOnlineRT — ocsp.pki.test/04 дээр зөвхөн TSA-ийн serial-д resp; бусад хүсэлт → 404 (онлайн OCSP/CRL хариугүй → DSS).
+type tsaOnlineRT struct {
+	serial *big.Int
+	resp   []byte
+}
+
+func (rt tsaOnlineRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(r.Body)
+	}
+	status, out := http.StatusNotFound, []byte(nil)
+	if req, err := ocsp.ParseRequest(body); err == nil && r.URL.Host == "ocsp.pki.test" && req.SerialNumber.Cmp(rt.serial) == 0 && rt.resp != nil {
+		status, out = http.StatusOK, rt.resp
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(out)), Header: http.Header{}, Request: r}, nil
+}
+
+// TestValidatePDFOnlineTSARevocation — TSA-ийн гэрчилгээний онлайн OCSP (DSS-д TSA-ийн нотолгоо алга): keyCompromise →
+// цагийн тэмдэгт итгэхгүй; genTime-аас хойш cessationOfOperation → хэвээр; nocheck-гүй delegated responder → ашиглахгүй,
+// revocation_unavailable (алдаа, удаашралгүй — гарын үсэг зурагчийнхтай ижил дараалал).
+func TestValidatePDFOnlineTSARevocation(t *testing.T) {
+	p := loadOrCreatePKI(t)
+	doc := readValidateInput(t, "dss-tsa-no-revocation.pdf")
+	tsa := p.tsa.cert
+	T := goldenTime.UTC()
+	fresh := T.Add(5 * time.Second)
+	nb, na := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	resp := func(signer *gCert, status, reason int, revokedAt time.Time) []byte {
+		tmpl := ocsp.Response{Status: status, SerialNumber: tsa.SerialNumber, ThisUpdate: fresh, NextUpdate: fresh.Add(24 * time.Hour),
+			RevokedAt: revokedAt, RevocationReason: reason, IssuerHash: crypto.SHA1}
+		if signer != p.ca04 {
+			tmpl.Certificate = signer.cert
+		}
+		out, err := ocsp.CreateResponse(p.ca04.cert, signer.cert, tmpl, signer.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	noNocheck := v16Responder(t, p.ca04, true, false, nb, na)
+	for _, c := range []struct {
+		name     string
+		resp     []byte
+		want     validate.Indication
+		problems []string
+		trusted  bool
+	}{
+		{"keyCompromise after genTime", resp(p.ca04, ocsp.Revoked, ocsp.KeyCompromise, T.Add(3*time.Second)), validate.Indeterminate, []string{validate.ProblemTimestampInvalid}, false},
+		{"cessationOfOperation after genTime", resp(p.ca04, ocsp.Revoked, ocsp.CessationOfOperation, T.Add(3*time.Second)), validate.Valid, []string{}, true},
+		{"good", resp(p.ca04, ocsp.Good, 0, time.Time{}), validate.Valid, []string{}, true},
+		{"delegated responder without nocheck", resp(noNocheck, ocsp.Good, 0, time.Time{}), validate.Indeterminate, []string{validate.ProblemRevocationUnknown}, true},
+		{"no answer", nil, validate.Indeterminate, []string{validate.ProblemRevocationUnknown}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Now()
+			rep, err := ValidatePDF(context.Background(), doc, validateOpts(t, tsaOnlineRT{serial: tsa.SerialNumber, resp: c.resp}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d > 30*time.Second {
+				t.Errorf("%v", d)
+			}
+			s := rep.Signatures[0]
+			if s.Indication != c.want || !slices.Equal(s.Problems, c.problems) || s.Timestamp == nil || s.Timestamp.Trusted != c.trusted {
+				t.Fatalf("%s %v timestamp %+v", s.Indication, s.Problems, s.Timestamp)
+			}
+		})
 	}
 }

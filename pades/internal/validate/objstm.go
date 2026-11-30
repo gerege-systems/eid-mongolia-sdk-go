@@ -15,7 +15,7 @@ import (
 // дотор байж болохгүй тул хууль ёсны баримтад эдгээр гардаггүй — fail-closed (ErrStructure):
 //   - агуулагч stream нь өөрөө ObjStm доторх объект;
 //   - агуулагч (ба /Extends-ээр холбогдсон) stream-ийн толгойн аль нэг лавлагаа ObjStm доторх объект руу заасан;
-//   - /Extends мөчлөг эсвэл maxObjStmChain-аас урт гинж.
+//   - xref-ийн заасан ObjStm /Extends-тэй (corpus v16; өмнө нь мөчлөг эсвэл maxObjStmChain-аас урт гинж).
 //
 // Үүний дараа ObjStm доторх объектын resolve нь агуулагч (энгийн объект) + толгойн энгийн объектуудаар хязгаарлагдана.
 // digitorus xref-ийн талбаруудыг (inStream, stream, ptr) экспортлодоггүй тул reflect-ээр (зөвхөн унших) авна —
@@ -53,30 +53,28 @@ func checkObjStmGraph(doc []byte) (err error) {
 		containers[s] = true
 	}
 	for c := range containers {
-		seen := map[ref]bool{}
-		for p := c; registered(p); {
-			if seen[p] || len(seen) > maxObjStmChain {
-				return ErrStructure
-			}
-			seen[p] = true
-			v := resolveEntry(r, int(p.id))
-			if v.Kind() != pdf.Stream {
-				break
-			}
-			hdr := reflect.ValueOf(v.RawData()).FieldByName("hdr")
-			if !hdr.IsValid() || hdr.Kind() != reflect.Map {
-				return ErrStructure
-			}
-			bad := false
-			walkRefs(hdr, 0, func(x ref) { bad = bad || inStream(x) })
-			if bad {
-				return ErrStructure
-			}
-			ext := hdr.MapIndex(reflect.ValueOf("Extends").Convert(hdr.Type().Key()))
-			if !ext.IsValid() || ext.Elem().Kind() != reflect.Struct || ext.Elem().Type().Name() != "objptr" {
-				break
-			}
-			p = refOf(ext.Elem())
+		if !registered(c) {
+			continue
+		}
+		v := resolveEntry(r, int(c.id))
+		if v.Kind() != pdf.Stream {
+			continue
+		}
+		hdr := reflect.ValueOf(v.RawData()).FieldByName("hdr")
+		if !hdr.IsValid() || hdr.Kind() != reflect.Map {
+			return ErrStructure
+		}
+		bad := false
+		walkRefs(hdr, 0, func(x ref) { bad = bad || inStream(x) })
+		if bad {
+			return ErrStructure
+		}
+		// /Extends: xref-ийн заасан гишүүнийг толгойгоос олоогүй бол уншигч гинжийн дараагийн stream-ийг задалж хайна —
+		// хайлт бүр бүх гинжийг уншина (64 × 1024 гишүүн, бүх xref эхний stream рүү → ~2·10^9 уншилт), chargeObjStm үүнийг
+		// тооцдоггүй. Хууль ёсны бичигчид /Extends ашигладаггүй (validate-ийн revision задлагч ч дэмждэггүй) тул xref-ийн
+		// заасан ObjStm-д /Extends байвал fail-closed (corpus v16; өмнө нь ≤ 64 урт гинж зөвшөөрөгддөг байв).
+		if hdr.MapIndex(reflect.ValueOf("Extends").Convert(hdr.Type().Key())).IsValid() {
+			return ErrStructure
 		}
 	}
 	return nil
@@ -88,9 +86,6 @@ func resolveEntry(r *pdf.Reader, i int) pdf.Value {
 	p := xs[i].Ptr()
 	return r.Resolve(p, p)
 }
-
-// maxObjStmChain — /Extends гинжийн дээд урт (хууль ёсны баримтад 1–2).
-const maxObjStmChain = 64
 
 type ref struct {
 	id  uint32

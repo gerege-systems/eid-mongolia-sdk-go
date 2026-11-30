@@ -62,18 +62,10 @@ const (
 	// (Linux-д `fatal error: out of memory`) эсвэл хязгааргүй давталт болно. 10 MiB-ийн хууль ёсны баримтад хэдэн арван
 	// мянгаас хэтрэхгүй.
 	maxXrefSize = 1 << 21
-	// ObjStm-ийн гишүүн хайлтын ажил. gerege-systems/pdf (digitorus) нь ObjStm доторх объект бүрийг хайхдаа stream-ийг
-	// дахин задалж толгойг эхнээс нь уншдаг (индексгүй; Extract xref-ийн объект бүрийг resolve хийдэг): i-р гишүүнийг
-	// олоход i хос токенчилж, түүний offset хүртэл задална. Хоёр хэмжээс тус тусдаа хязгаартай (CI-д хэмжсэн, corpus v16):
-	//   - maxObjStmWork — Σ (толгойд уншсан хос × задалсан урт): задлалтын ажил. Хил = maxObjStmMembers × maxObjStmBytes —
-	//     ObjStm бүр ≤ 200 гишүүнтэй (qpdf 100, pdf-lib 50, iText 200) FlateDecode баримт хэзээ ч хүрэхгүй (Σ урт ≤ 32 MiB).
-	//     Хил дээрх хамгийн хүнд хэлбэр (200 гишүүн × 32 MiB) ~3 с.
-	//   - maxObjStmPairReads — Σ хос²: токенчлолын ажил (гишүүн тутамд ~240 нс). 2^26 = ганц ObjStm-д 8192 гишүүн (~10 с);
-	//     200-аар хэсэглэсэн баримтад 335k гишүүн (бодит tag-тай 10 MiB баримт ~150k).
-	// v14-ийн ганц «≤ 1 GiB» хил нь 200-аар хэсэглэсэн ~70k+ tag объекттой хууль ёсны баримтыг PDF_INVALID болгодог байв.
-	maxObjStmMembers   = 200
-	maxObjStmWork      = maxObjStmMembers * maxObjStmBytes
-	maxObjStmPairReads = 1 << 26
+	// ObjStm-ийн гишүүн хайлтын ажил (chargeObjStm; CALIBRATING — CI-ийн хэмжилтээр тогтооно).
+	maxObjStmWork          = 1 << 31
+	maxObjStmPairReads     = 1 << 25
+	objStmCompressedWeight = 4
 )
 
 // ErrStructure — PDF-ийн бүтэц хэт гүн давхарласан эсвэл хэт төвөгтэй (CheckStructure).
@@ -423,21 +415,26 @@ func (s *nestScan) objStm(b []byte, l *nestLex, info objStmInfo) error {
 	case info.filters == 0:
 		// Шахаагүй ObjStm — өгөгдөл нь файлын үлдсэн хэсэг (дээд хязгаар); ажлын тооцоонд шууд /Length (байвал).
 		data := b[p:]
-		pairs, err := s.objStmData(data, info)
-		if err != nil {
-			return err
-		}
 		n := int64(len(data))
 		if info.length >= 0 {
 			n = min(n, info.length)
 		}
-		return s.chargeObjStm(pairs, n)
+		pairs, posSum, err := s.objStmData(data, info, n)
+		if err != nil {
+			return err
+		}
+		return s.chargeObjStm(pairs, n, posSum, 0)
 	case info.filters > 1:
 		return ErrStructure // digitorus [/FlateDecode /FlateDecode …]-г гинжлэн задалдаг — давтахгүй, fail-closed
 	case info.filter != "FlateDecode":
 		return nil // digitorus дэмжихгүй шүүлтүүр → panic (recover)
 	case info.parms:
 		return ErrStructure // predictor-тэй ObjStm-ийг давтахгүй — fail-closed
+	}
+	// c — шахсан өгөгдлийн урт: шууд /Length (уншигч зөвхөн тэр мужаас задална), байхгүй бол файлын үлдэгдэл.
+	c := int64(len(b) - p)
+	if info.length >= 0 {
+		c = min(c, info.length)
 	}
 	zr, err := zlib.NewReader(bytes.NewReader(b[p:]))
 	if err != nil {
@@ -449,23 +446,31 @@ func (s *nestScan) objStm(b []byte, l *nestLex, info objStmInfo) error {
 	}
 	s.inflateLeft -= len(data)
 	s.budget -= len(data)
-	pairs, err := s.objStmData(data, info)
+	pairs, posSum, err := s.objStmData(data, info, int64(len(data)))
 	if err != nil {
 		return err
 	}
-	return s.chargeObjStm(pairs, int64(len(data)))
+	return s.chargeObjStm(pairs, int64(len(data)), posSum, c)
 }
 
-// chargeObjStm — нэг ObjStm-ийн гишүүн хайлтын ажлыг хасна: хос × өгөгдлийн урт (maxObjStmWork), хос² (maxObjStmPairReads).
-func (s *nestScan) chargeObjStm(pairs, n int64) error {
-	if pairs > 0 && n > 0 && pairs > (maxObjStmWork-s.objStmWork)/n {
-		return ErrStructure
-	}
+// chargeObjStm — нэг ObjStm-ийн гишүүн хайлтын ажлыг хасна (n — задалсан урт, c — шахсан урт; FlateDecode биш бол 0):
+//   - токенчлол: хос² ≤ maxObjStmPairReads (нийлбэр);
+//   - задлалт: posSum + objStmCompressedWeight × ⌊posSum / n⌋ × c ≤ maxObjStmWork (нийлбэр). posSum = Σ min(First +
+//     offset, n) — уншигч гишүүн бүрийг олохын тулд задлах байт; ⌊posSum / n⌋ × c — тэр хэмжээнд уншигдах шахсан байт
+//     (шахалт муутай өгөгдлийг задлах нь байт тутамд удаан — CI-д хэмжсэн).
+func (s *nestScan) chargeObjStm(pairs, n, posSum, c int64) error {
 	if pairs > 0 && pairs > (maxObjStmPairReads-s.objStmPairReads)/pairs {
 		return ErrStructure
 	}
-	s.objStmWork += pairs * n
 	s.objStmPairReads += pairs * pairs
+	var w int64
+	if n > 0 {
+		w = posSum + objStmCompressedWeight*(posSum/n)*c // pairs ≤ 2^13 (дээрх), posSum ≤ pairs × n, c ≤ len(doc): халихгүй
+	}
+	if w > maxObjStmWork-s.objStmWork {
+		return ErrStructure
+	}
+	s.objStmWork += w
 	return nil
 }
 
@@ -534,8 +539,9 @@ func (s *nestScan) xrefData(b []byte, info objStmInfo) error {
 // offset-оор `first`-ээс, сөрөгөөр толгойн дотроос уншигдах гүн объект шалгалтгүй үлдэж stack overflow өгдөг байв
 // (2026-11-04). Өгөгдлийн төгсгөлөөс цаашхийг digitorus уншихгүй (EOF); сөрөг байрлал → ErrStructure.
 //
-// pairs — уншсан хосын тоо (эхний токен нь EOF биш давталт): гишүүн хайлтын ажлын тооцоонд (chargeObjStm).
-func (s *nestScan) objStmData(data []byte, info objStmInfo) (pairs int64, err error) {
+// pairs — уншсан хосын тоо (эхний токен нь EOF биш давталт), posSum — Σ min(First + offset, n): гишүүн хайлтын ажлын
+// тооцоонд (chargeObjStm).
+func (s *nestScan) objStmData(data []byte, info objStmInfo, n int64) (pairs, posSum int64, err error) {
 	l := &nestLex{b: data}
 	firstDone := false // бүхэл бус offset олон байж болно — `first`-ийг нэг л удаа шалгана
 	for i := int64(0); i < info.nCount; i++ {
@@ -550,24 +556,27 @@ func (s *nestScan) objStmData(data []byte, info objStmInfo) (pairs int64, err er
 			}
 		}
 		at := info.first + off // int64 wrap — digitorus-тай ижил
+		if at >= 0 {
+			posSum += min(at, n) // уншигч энэ гишүүнийг олохын тулд задлах байт
+		}
 		if at < 0 {
 			// digitorus seekForward-ийн `b.offset-offset` дахин давж, дараагийн 4 KiB хэсгээс уншиж болно — шалгаж
 			// чадахгүй байрлал, хууль ёсны баримтад гардаггүй (fail-closed).
-			return pairs, ErrStructure
+			return pairs, posSum, ErrStructure
 		}
 		if at >= int64(len(data)) || at == info.first && firstDone {
 			continue
 		}
 		firstDone = firstDone || at == info.first
 		if s.budget < 0 {
-			return pairs, ErrStructure
+			return pairs, posSum, ErrStructure
 		}
 		if err := s.object(data, int(at), false); err != nil {
-			return pairs, err
+			return pairs, posSum, err
 		}
 	}
 	if s.budget < 0 {
-		return pairs, ErrStructure
+		return pairs, posSum, ErrStructure
 	}
-	return pairs, nil
+	return pairs, posSum, nil
 }

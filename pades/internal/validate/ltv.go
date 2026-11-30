@@ -22,17 +22,20 @@ var oidOCSPNoCheck = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1, 5}
 //
 // Шинэлэг байдал = FreshAt (thisUpdate ≥ at − RevocationMaxAge, эсвэл thisUpdate…nextUpdate нь at-ийг хамарна — 03-ийн
 // урьдчилан гаргасан OCSP, CRL); now — шалгагчийн одоо (ирээдүйн thisUpdate-ийг татгалзана).
-func ltvCoverage(dss *RawDSS, at, now time.Time, chains ...[]*x509.Certificate) *LTVInfo {
+//
+// TSA-ийн гинжийн эхний гэрчилгээнд (tsChain[0]) at-аас хойш түлхүүр алдагдаагүй шалтгаантай цуцалсан нотолгоо
+// (BenignTSARevocation) мөн хамралт: тэр нь at-д цуцлагдаагүйг батална (tsaRevocation-тэй ижил дүрэм).
+func ltvCoverage(dss *RawDSS, at, now time.Time, chain, tsChain []*x509.Certificate) *LTVInfo {
 	out := &LTVInfo{Missing: []string{}}
 	seen := map[string]bool{}
-	for _, chain := range chains {
-		for i := 0; i+1 < len(chain); i++ {
-			cert, issuer := chain[i], chain[i+1]
+	for ci, ch := range [][]*x509.Certificate{chain, tsChain} {
+		for i := 0; i+1 < len(ch); i++ {
+			cert, issuer := ch[i], ch[i+1]
 			if seen[string(cert.Raw)] {
 				continue
 			}
 			seen[string(cert.Raw)] = true
-			if dss == nil || !covered(dss, cert, issuer, at, now) {
+			if dss == nil || !covered(dss, cert, issuer, at, now, ci == 1 && i == 0) {
 				out.Missing = append(out.Missing, cert.Subject.CommonName)
 			}
 		}
@@ -41,10 +44,14 @@ func ltvCoverage(dss *RawDSS, at, now time.Time, chains ...[]*x509.Certificate) 
 	return out
 }
 
-func covered(dss *RawDSS, cert, issuer *x509.Certificate, at, now time.Time) bool {
+func covered(dss *RawDSS, cert, issuer *x509.Certificate, at, now time.Time, tsa bool) bool {
 	for i, der := range dss.OCSPs {
 		resp := dss.ocspPlain(i, cert, issuer)
-		if resp == nil || resp.Status != ocsp.Good || !OCSPCertIDMatches(der, cert, issuer) {
+		if resp == nil || !OCSPCertIDMatches(der, cert, issuer) {
+			continue
+		}
+		benign := tsa && resp.Status == ocsp.Revoked && BenignTSARevocation(resp.RevokedAt, resp.RevocationReason, at)
+		if resp.Status != ocsp.Good && !benign {
 			continue
 		}
 		// Delegated responder: олгогчийн гаргасан, OCSPSigning, nocheck, producedAt-д хүчинтэй (OCSPResponderOK).
@@ -64,7 +71,7 @@ func covered(dss *RawDSS, cert, issuer *x509.Certificate, at, now time.Time) boo
 		if !FreshAt(crl.ThisUpdate, crl.NextUpdate, at, now) {
 			continue
 		}
-		if _, listed := CRLListed(crl, cert); listed {
+		if t, reason, listed := CRLRevokedIn(crl, cert, CRLComplete); listed && !(tsa && BenignTSARevocation(t, reason, at)) {
 			continue
 		}
 		return true

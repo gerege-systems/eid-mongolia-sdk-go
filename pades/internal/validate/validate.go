@@ -90,11 +90,13 @@ type Revocation struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
 
-// CertStatus — Store-оос уншсан төлөв (OCSP responder-тэй ижил эх сурвалж).
+// CertStatus — Store-оос уншсан төлөв (OCSP responder-тэй ижил эх сурвалж). Reason — цуцалсан бол CRLReason (RFC 5280
+// §5.3.1; OCSP revocationReason / CRL reasonCode, алга бол 0 = unspecified); TSA-ийн цагийн тэмдэгт (BenignTSARevocation).
 type CertStatus struct {
 	Issued    bool
 	Revoked   bool
 	RevokedAt time.Time
+	Reason    int
 }
 
 // StatusSource — манай issuing CA-аас гарсан гэрчилгээний цуцлалтыг өгнө. cert — шалгах гэрчилгээ, issuer — гинжийн
@@ -432,9 +434,8 @@ func (v *Validator) evaluateSignature(r RawSignature) SignatureReport {
 			// TSA-ийн гэрчилгээний цуцлалт — гарын үсэг зурагчийнхтай ижил эх сурвалж (Status: DSS / онлайн), токены цагаар.
 			switch v.tsaRevocation(chain, ts.Time) {
 			case "revoked":
-				// Цуцлагдсан TSA түлхүүр дурын genTime бичиж чадна — токен өөрөө цуцлалтаас өмнө гарсныг батлахгүй
-				// (цагийн мөрийг батлах дараагийн баримтын цагийн тэмдгийг энэ шалгагч үнэлдэггүй) тул цуцалсан цаг ямар
-				// ч байсан цагийн тэмдэгт итгэхгүй.
+				// genTime-д / өмнө, эсвэл түлхүүр алдагдсан байж болох шалтгаанаар (keyCompromise, cACompromise,
+				// unspecified, шалтгаангүй) цуцлагдсан: тэр түлхүүр дурын genTime бичиж чадна → цагийн тэмдэгт итгэхгүй.
 				ts.Trusted, ok = false, false
 			case "unknown":
 				tsaUnknown = true
@@ -542,6 +543,8 @@ func (v *Validator) evaluateTimestamp(r RawTimestamp) (*TimestampInfo, []*x509.C
 // tsaRevocation — TSA-ийн гэрчилгээний (chain[0], олгогч chain[1]) цуцлалт at (токены genTime) цагт: "good" | "revoked" |
 // "unknown". Эх сурвалж нь гарын үсэг зурагчийнхтай ижил Status (pades: онлайн OCSP/CRL → баримтын DSS; CA: бүртгэл),
 // гэхдээ олгогч нь манай 04/05 байх шаардлагагүй — нотолгоо нь гинжийн олгогчийнх байх ёстой (Status-ийн дүрэм).
+// genTime-аас хойш affiliationChanged / superseded / cessationOfOperation-оор цуцлагдсан (BenignTSARevocation — ажлаас
+// гарсан TSA-ийн гэрчилгээ, CA-ийн журам) бол "good": өмнө нь гарсан цагийн тэмдэг хүчинтэй хэвээр (RFC 3161 §4).
 func (v *Validator) tsaRevocation(chain []*x509.Certificate, at time.Time) string {
 	if len(chain) < 2 || v.Status == nil {
 		return "unknown"
@@ -550,7 +553,7 @@ func (v *Validator) tsaRevocation(chain []*x509.Certificate, at time.Time) strin
 	switch {
 	case err != nil, !st.Issued:
 		return "unknown"
-	case st.Revoked:
+	case st.Revoked && !BenignTSARevocation(st.RevokedAt, st.Reason, at):
 		return "revoked"
 	}
 	return "good"

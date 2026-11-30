@@ -322,7 +322,7 @@ func crlCovers(der []byte, c, issuer *x509.Certificate, now time.Time) (bool, er
 		return false, nil
 	}
 	scope := validate.CRLScopeOf(crl, c, issuer)
-	if _, listed := validate.CRLRevokedIn(crl, c, scope); listed {
+	if _, _, listed := validate.CRLRevokedIn(crl, c, scope); listed {
 		return false, ErrCertificateRevoked
 	}
 	return scope == validate.CRLComplete && !crl.NextUpdate.IsZero() && validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now), nil

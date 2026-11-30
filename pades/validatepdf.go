@@ -149,12 +149,19 @@ func (s *onlineStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) 
 	if !ok {
 		st, ok = s.crl(cert, issuer)
 	}
-	if s.fallback != nil && (!ok || !st.Revoked) {
+	// Онлайн «revoked» (түлхүүр алдагдаагүй шалтгаантай) бол DSS-ийн цуцалсан нотолгоог мөн нэгтгэнэ — DSS-д keyCompromise
+	// байвал TSA-ийн цагийн тэмдэгт итгэхгүй (validate.BenignTSARevocation).
+	if s.fallback != nil && (!ok || !st.Revoked || validate.BenignTSARevocation(st.RevokedAt, st.Reason, time.Time{})) {
 		fst, err := s.fallback.CertStatus(cert, issuer, at)
 		if err != nil {
 			return validate.CertStatus{}, err
 		}
-		if !ok || fst.Revoked {
+		switch {
+		case !ok:
+			st = fst
+		case fst.Revoked && st.Revoked:
+			st.AddRevocation(fst.RevokedAt, fst.Reason)
+		case fst.Revoked:
 			st = fst
 		}
 	}
@@ -193,7 +200,7 @@ func (s *onlineStatus) ocsp(cert, issuer *x509.Certificate) (validate.CertStatus
 		}
 		switch {
 		case resp.Status == ocsp.Revoked:
-			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: resp.RevokedAt}, true
+			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: resp.RevokedAt, Reason: resp.RevocationReason}, true
 		case !validate.FreshAt(resp.ThisUpdate, resp.NextUpdate, now, now):
 			continue
 		case resp.Status == ocsp.Good:
@@ -222,8 +229,8 @@ func (s *onlineStatus) crl(cert, issuer *x509.Certificate) (validate.CertStatus,
 		if scope == validate.CRLOutOfScope {
 			continue
 		}
-		if t, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
-			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: t}, true
+		if t, reason, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
+			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: t, Reason: reason}, true
 		}
 		if scope == validate.CRLComplete && validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now) {
 			return validate.CertStatus{Issued: true}, true

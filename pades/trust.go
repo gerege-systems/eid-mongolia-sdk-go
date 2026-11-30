@@ -119,12 +119,7 @@ func newDSSStatus(raws []validate.RawSignature, now func() time.Time) *dssStatus
 
 func (s *dssStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) (validate.CertStatus, error) {
 	now := s.now()
-	var revoked *time.Time
-	markRevoked := func(t time.Time) {
-		if revoked == nil || t.Before(*revoked) {
-			revoked = &t
-		}
-	}
+	var st validate.CertStatus // цуцалсан нотолгоонуудын нэгтгэл (validate.CertStatus.AddRevocation)
 	good := false
 	if s.dss == nil {
 		return validate.CertStatus{}, nil
@@ -143,7 +138,7 @@ func (s *dssStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) (va
 		}
 		switch resp.Status {
 		case ocsp.Revoked:
-			markRevoked(resp.RevokedAt)
+			st.AddRevocation(resp.RevokedAt, resp.RevocationReason)
 		case ocsp.Good:
 			good = good || validate.FreshAt(resp.ThisUpdate, resp.NextUpdate, at, now)
 		}
@@ -155,15 +150,15 @@ func (s *dssStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) (va
 			continue
 		}
 		crl := s.dss.CRL(i)
-		if t, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
-			markRevoked(t)
+		if t, reason, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
+			st.AddRevocation(t, reason)
 		} else if scope == validate.CRLComplete {
 			good = good || validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, at, now)
 		}
 	}
 	switch {
-	case revoked != nil:
-		return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: *revoked}, nil
+	case st.Revoked:
+		return st, nil
 	case good:
 		return validate.CertStatus{Issued: true}, nil
 	}

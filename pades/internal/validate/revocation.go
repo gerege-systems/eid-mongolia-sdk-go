@@ -130,17 +130,22 @@ func CRLScopeOf(crl *x509.RevocationList, cert, issuer *x509.Certificate) CRLSco
 		return CRLOutOfScope
 	}
 	scope := CRLComplete
+	hasIDP := false
 	for _, e := range crl.Extensions {
 		switch {
 		case e.Id.Equal(oidExtAuthorityKeyID), e.Id.Equal(oidExtCRLNumber), e.Id.Equal(oidExtFreshestCRL), e.Id.Equal(oidExtAuthorityInfo):
 		case e.Id.Equal(oidExtDeltaCRLIndicator):
 			scope = CRLPartial
 		case e.Id.Equal(oidExtIssuingDistPoint):
+			hasIDP = true
 			idp, ok := parseIDP(e.Value)
-			if !ok || !idp.covers(cert) {
+			if !ok {
 				return CRLOutOfScope
 			}
-			if idp.someReasons {
+			switch idp.covers(cert) {
+			case CRLOutOfScope:
+				return CRLOutOfScope
+			case CRLPartial:
 				scope = CRLPartial
 			}
 		default:
@@ -162,6 +167,11 @@ func CRLScopeOf(crl *x509.RevocationList, cert, issuer *x509.Certificate) CRLSco
 			}
 		}
 	}
+	// IDP-гүй CRL: cert-ийн CDP-ийн бүх (cRLIssuer-гүй) DP нь reasons-аар хязгаарлагдсан бол CRL бүх шалтгааныг
+	// хамрахгүй (§6.3.3 d) → хэсэгчилсэн.
+	if !hasIDP && allDPsReasonLimited(cert) {
+		scope = CRLPartial
+	}
 	if crl.CheckSignatureFrom(issuer) != nil {
 		return CRLOutOfScope
 	}
@@ -178,20 +188,56 @@ func CRLListed(crl *x509.RevocationList, cert *x509.Certificate) (time.Time, boo
 	return time.Time{}, false
 }
 
-// CRLRevokedIn — scope-той (CRLScopeOf) crl-ээс cert-ийн цуцлалт: CRLComplete — CRLListed; CRLPartial — removeFromCRL-ээс
-// бусад шалтгаантай мөр; CRLOutOfScope — хэзээ ч.
-func CRLRevokedIn(crl *x509.RevocationList, cert *x509.Certificate, scope CRLScope) (time.Time, bool) {
-	switch scope {
-	case CRLComplete:
-		return CRLListed(crl, cert)
-	case CRLPartial:
-		for _, e := range crl.RevokedCertificateEntries {
-			if e.SerialNumber.Cmp(cert.SerialNumber) == 0 && e.ReasonCode != reasonRemoveFromCRL {
-				return e.RevocationTime, true
-			}
-		}
+// CRLRevokedIn — scope-той (CRLScopeOf) crl-ээс cert-ийн цуцлалт (цаг, CRLReason; reasonCode алга бол 0 = unspecified):
+// CRLComplete — жагсаалтын мөр; CRLPartial — removeFromCRL-ээс бусад шалтгаантай мөр; CRLOutOfScope — хэзээ ч.
+func CRLRevokedIn(crl *x509.RevocationList, cert *x509.Certificate, scope CRLScope) (time.Time, int, bool) {
+	if scope == CRLOutOfScope {
+		return time.Time{}, 0, false
 	}
-	return time.Time{}, false
+	for _, e := range crl.RevokedCertificateEntries {
+		if e.SerialNumber.Cmp(cert.SerialNumber) != 0 || scope == CRLPartial && e.ReasonCode == reasonRemoveFromCRL {
+			continue
+		}
+		return e.RevocationTime, e.ReasonCode, true
+	}
+	return time.Time{}, 0, false
+}
+
+// CRLReason-ууд (RFC 5280 §5.3.1): TSA-ийн гэрчилгээ эдгээр шалтгаанаар genTime-аас ХОЙШ цуцлагдвал цагийн тэмдэг
+// хүчинтэй хэвээр (BenignTSARevocation).
+const (
+	ReasonAffiliationChanged   = 3
+	ReasonSuperseded           = 4
+	ReasonCessationOfOperation = 5
+)
+
+// benignReason — түлхүүр алдагдсаныг илэрхийлэхгүй шалтгаан (affiliationChanged, superseded, cessationOfOperation).
+// unspecified (0, мөн reasonCode алга), keyCompromise, cACompromise г.м. — үгүй.
+func benignReason(r int) bool {
+	return r == ReasonAffiliationChanged || r == ReasonSuperseded || r == ReasonCessationOfOperation
+}
+
+// AddRevocation — нэг гэрчилгээний цуцалсан нотолгоог нэгтгэнэ (DSS, онлайн): RevokedAt = хамгийн эрт; Reason —
+// бүх нотолгоо benignReason бол тэдгээрийн нэг, эс бөгөөс эхний benign бус шалтгаан (fail-closed).
+func (s *CertStatus) AddRevocation(at time.Time, reason int) {
+	if !s.Revoked {
+		s.Issued, s.Revoked, s.RevokedAt, s.Reason = true, true, at, reason
+		return
+	}
+	if at.Before(s.RevokedAt) {
+		s.RevokedAt = at
+	}
+	if benignReason(s.Reason) && !benignReason(reason) {
+		s.Reason = reason
+	}
+}
+
+// BenignTSARevocation — цуцлагдсан TSA-ийн гэрчилгээтэй цагийн тэмдэг итгэмжлэгдсэн хэвээр эсэх (RFC 3161 §4, ETSI EN
+// 319 102-1): цуцлалт genTime-аас хойш (тэнцүү биш) БА шалтгаан affiliationChanged / superseded / cessationOfOperation
+// (түлхүүр алдагдаагүй — гэрчилгээг зүгээр л ашиглахаа больсон). keyCompromise, cACompromise, unspecified, шалтгаангүй,
+// эсвэл genTime-д / өмнө цуцлагдсан → итгэхгүй.
+func BenignTSARevocation(revokedAt time.Time, reason int, genTime time.Time) bool {
+	return revokedAt.After(genTime) && benignReason(reason)
 }
 
 // issuingDistPoint — задалсан IDP (RFC 5280 §5.2.5). dpName — distributionPoint [0]-ийн доторх DistributionPointName
@@ -251,36 +297,59 @@ func parseIDP(der []byte) (issuingDistPoint, bool) {
 	return idp, true
 }
 
-// covers — IDP-ийн хүрээ cert-ийг агуулах эсэх (§6.3.3 b.2).
-func (idp issuingDistPoint) covers(cert *x509.Certificate) bool {
+// covers — IDP-ийн хүрээ cert-ийг хэрхэн агуулах (§6.3.3 b.2, d): CRLOutOfScope; IDP onlySomeReasons эсвэл таарсан DP нь
+// reasons-аар хязгаарлагдсан бол CRLPartial; эс бөгөөс CRLComplete.
+func (idp issuingDistPoint) covers(cert *x509.Certificate) CRLScope {
 	isCA := cert.BasicConstraintsValid && cert.IsCA
 	if idp.indirect || idp.attrOnly || idp.userOnly && isCA || idp.caOnly && !isCA {
-		return false
+		return CRLOutOfScope
+	}
+	partial := CRLComplete
+	if idp.someReasons {
+		partial = CRLPartial
 	}
 	if len(idp.dpName) == 0 {
-		return true
+		if allDPsReasonLimited(cert) {
+			return CRLPartial
+		}
+		return partial
 	}
-	dps, ok := certDPNames(cert)
+	dps, ok := certDPs(cert)
 	if !ok {
-		return false
+		return CRLOutOfScope
 	}
 	want := generalNames(idp.dpName)
+	best := CRLOutOfScope
 	for _, dp := range dps {
-		if bytes.Equal(dp, idp.dpName) {
-			return true
+		match := bytes.Equal(dp.name, idp.dpName)
+		for _, g := range generalNames(dp.name) {
+			match = match || slices.ContainsFunc(want, func(w []byte) bool { return bytes.Equal(w, g) })
 		}
-		for _, g := range generalNames(dp) {
-			if slices.ContainsFunc(want, func(w []byte) bool { return bytes.Equal(w, g) }) {
-				return true
+		switch {
+		case !match:
+		case dp.reasons:
+			if best != CRLComplete {
+				best = CRLPartial
 			}
+		default:
+			best = CRLComplete
 		}
 	}
-	return false
+	if best == CRLComplete {
+		return partial
+	}
+	return best
 }
 
-// certDPNames — cert-ийн CRL Distribution Points-ийн cRLIssuer-гүй DP бүрийн DistributionPointName элемент (DER).
-// Өргөтгөл алга эсвэл задрахгүй бол false.
-func certDPNames(cert *x509.Certificate) ([][]byte, bool) {
+// certDP — cert-ийн CRL Distribution Point (cRLIssuer-гүй): name — DistributionPointName элемент (DER), reasons — DP нь
+// reasons [1]-ээр хязгаарлагдсан (§6.3.3 d: бүх шалтгааныг хамрахгүй).
+type certDP struct {
+	name    []byte
+	reasons bool
+}
+
+// certDPs — cert-ийн CRL Distribution Points-ийн нэртэй, cRLIssuer-гүй DP бүр. Өргөтгөл алга эсвэл задрахгүй бол false.
+func certDPs(cert *x509.Certificate) ([]certDP, bool) {
 	i := slices.IndexFunc(cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidExtCRLDistPoints) })
 	if i < 0 {
 		return nil, false
@@ -290,14 +359,17 @@ func certDPNames(cert *x509.Certificate) ([][]byte, bool) {
 	if !in.ReadASN1(&seq, cbasn1.SEQUENCE) {
 		return nil, false
 	}
-	var out [][]byte
+	var out []certDP
 	for !seq.Empty() {
 		var dp, dpName, name cryptobyte.String
-		var hasName bool
+		var hasName, hasReasons bool
 		var tag cbasn1.Tag
 		if !seq.ReadASN1(&dp, cbasn1.SEQUENCE) ||
-			!dp.ReadOptionalASN1(&dpName, &hasName, cbasn1.Tag(0).Constructed().ContextSpecific()) ||
-			!dp.SkipOptionalASN1(cbasn1.Tag(1).ContextSpecific()) {
+			!dp.ReadOptionalASN1(&dpName, &hasName, cbasn1.Tag(0).Constructed().ContextSpecific()) {
+			return nil, false
+		}
+		hasReasons = dp.PeekASN1Tag(cbasn1.Tag(1).ContextSpecific())
+		if !dp.SkipOptionalASN1(cbasn1.Tag(1).ContextSpecific()) {
 			return nil, false
 		}
 		// cRLIssuer [2] — өөр CRL олгогч (indirect): энэ DP-ийг тулгахгүй.
@@ -307,9 +379,18 @@ func certDPNames(cert *x509.Certificate) ([][]byte, bool) {
 		if !dpName.ReadAnyASN1Element(&name, &tag) {
 			return nil, false
 		}
-		out = append(out, name)
+		out = append(out, certDP{name: name, reasons: hasReasons})
 	}
 	return out, true
+}
+
+// allDPsReasonLimited — cert-ийн CDP-д нэртэй, cRLIssuer-гүй DP байгаа бөгөөд бүгд reasons-аар хязгаарлагдсан.
+func allDPsReasonLimited(cert *x509.Certificate) bool {
+	dps, ok := certDPs(cert)
+	if !ok || len(dps) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(dps, func(d certDP) bool { return !d.reasons })
 }
 
 // generalNames — DistributionPointName fullName [0] бол GeneralName элемент бүр (DER); nameRelativeToCRLIssuer бол nil.
