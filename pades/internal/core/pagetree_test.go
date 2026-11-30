@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gerege-systems/pdf"
 )
 
 // Page-tree walk bound (walkPages, APPEARANCE_SPEC §1): depth ≤ 32 alone let a node listed as its own kid, a cycle, or
@@ -148,5 +150,34 @@ func TestPageTreeBalanced(t *testing.T) {
 	}
 	if _, ok, err := nthPage(inc.cache, inc.root().Key("Pages"), mid*per+1); ok || err != nil {
 		t.Errorf("nthPage past the end: ok %v err %v", ok, err)
+	}
+}
+
+// TestPageTreeInlineKids — the walk descends into a direct (inline) /Pages kid, and a direct /Page is reached with the
+// reference of the object that holds it (the native SDKs return the same "owner" reference).
+func TestPageTreeInlineKids(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		doc  []byte
+		id   uint32
+	}{
+		{"inline /Pages kid", pageTreePDF("<< /Type /Pages /Kids [<< /Type /Pages /Kids [3 0 R] >>] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R "+letter+" >>"), 3},
+		{"inline /Page kid", pageTreePDF("<< /Type /Pages /Kids [<< /Type /Page " + letter + " >>] /Count 1 >>"), 2},
+	} {
+		inc, err := openIncremental(tc.doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []func() (pdf.Value, bool, error){
+			func() (pdf.Value, bool, error) { return nthPage(inc.cache, inc.root().Key("Pages"), 1) },
+			func() (pdf.Value, bool, error) { return firstPage(inc.cache, inc.root().Key("Pages")) },
+		} {
+			p, ok, err := f()
+			ptr := p.GetPtr()
+			if !ok || err != nil || ptr.GetID() != tc.id {
+				t.Errorf("%s: ok %v err %v id %d", tc.name, ok, err, ptr.GetID())
+			}
+		}
 	}
 }
