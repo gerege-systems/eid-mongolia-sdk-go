@@ -55,7 +55,9 @@ func TestExtractRejectsUnterminatedObjectsPromptly(t *testing.T) {
 			}()
 			select {
 			case err := <-done:
-				if !errors.Is(err, ErrNotPDF) {
+				// "/N хэт их": толгойн хос (5) нь xref-ийн заасан объект (2) биш — CheckStructure (checkObjStmIDs) түрүүлж
+				// ErrStructure өгнө; аль аль нь хурдан татгалзалт.
+				if !errors.Is(err, ErrNotPDF) && !(name == "ObjStm /N хэт их" && errors.Is(err, ErrStructure)) {
 					t.Fatalf("хүлээсэн ErrNotPDF, авсан %v", err)
 				}
 			case <-time.After(10 * time.Second):
