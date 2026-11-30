@@ -34,7 +34,10 @@ func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bo
 	if err != nil {
 		return Suggestion{}, err
 	}
-	pages := pageList(inc.root().Key("Pages"))
+	pages, err := pageList(inc.root().Key("Pages"))
+	if err != nil {
+		return Suggestion{}, err
+	}
 	n := len(pages)
 	if page == 0 {
 		page = n
@@ -71,23 +74,50 @@ func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bo
 }
 
 // pageList — the /Page objects in /Pages tree order (depth ≤ 32, at most 65 537 — as PageCount / DefaultStampPage).
-func pageList(root pdf.Value) []pdf.Value {
+func pageList(root pdf.Value) ([]pdf.Value, error) {
 	var pages []pdf.Value
-	var walk func(v pdf.Value, depth int)
-	walk = func(v pdf.Value, depth int) {
-		if depth > maxSerializeDepth || len(pages) > 1<<16 {
-			return
+	err := walkPages(root, func(v pdf.Value) bool {
+		pages = append(pages, v)
+		return len(pages) <= 1<<16
+	})
+	return pages, err
+}
+
+// maxPageTreeNodes — the most /Pages tree nodes one walk enters (APPEARANCE_SPEC §1). The depth limit alone does not
+// bound the walk: a node listed as its own kid (`/Kids [1 0 R 1 0 R]`), a cycle between two nodes, or a subtree listed
+// many times makes up to 2^32 nodes out of a few objects. 2^18 = 4 × the page limit: a tree whose nodes have two or more
+// kids has fewer than 2 × 65 537 nodes up to the page limit, where the walk stops.
+const maxPageTreeNodes = 1 << 18
+
+// walkPages — calls page for every /Type /Page node of the /Pages tree in /Kids order, depth ≤ 32 (root = 0); page
+// returns false to end the walk. Nodes are not deduplicated: an object listed twice is entered twice (the same /Page
+// listed twice is two pages, as before). Every entered node — the root and each /Kids element, whatever its type,
+// including those past the depth limit — counts; entering the node after the maxPageTreeNodes-th → ErrPDF. Every tree
+// within the budget gives the same pages as the unbounded walk.
+func walkPages(root pdf.Value, page func(pdf.Value) bool) error {
+	visits := 0
+	done := false
+	var walk func(v pdf.Value, depth int) error
+	walk = func(v pdf.Value, depth int) error {
+		if visits++; visits > maxPageTreeNodes {
+			return fmt.Errorf("%w: /Pages мод %d-аас олон зангилаатай (давталт эсвэл хэт олон удаа заасан дэд мод)",
+				ErrPDF, maxPageTreeNodes)
+		}
+		if depth > maxSerializeDepth {
+			return nil
 		}
 		switch v.Key("Type").Name() {
 		case "Page":
-			pages = append(pages, v)
+			done = !page(v)
 		case "Pages":
 			kids := v.Key("Kids")
-			for i := range kids.Len() {
-				walk(kids.Index(i), depth+1)
+			for i := 0; i < kids.Len() && !done; i++ {
+				if err := walk(kids.Index(i), depth+1); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
 	}
-	walk(root, 0)
-	return pages
+	return walk(root, 0)
 }
