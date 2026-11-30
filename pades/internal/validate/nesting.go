@@ -64,9 +64,16 @@ const (
 	maxXrefSize = 1 << 21
 	// maxObjStmWork — ObjStm-ийн гишүүн хайлтын ажлын дээд хэмжээ: Σ (толгойд уншсан «дугаар offset» хосын тоо ×
 	// задалсан өгөгдлийн урт). gerege-systems/pdf (digitorus) нь ObjStm доторх объект бүрийг хайхдаа stream-ийг дахин
-	// задалж толгойг эхнээс нь уншдаг (индексгүй) тул 100k гишүүнтэй ~1 MB ObjStm нь ~100 GB-ийн ажил болно. Хууль ёсны
-	// баримтад ~100 гишүүн × ≤ 1 MB.
-	maxObjStmWork = 1 << 30
+	// задалж толгойг эхнээс нь уншдаг (индексгүй; Extract xref-ийн объект бүрийг resolve хийдэг) тул 100k гишүүнтэй
+	// ~1 MB ObjStm нь ~100 GB-ийн ажил болно.
+	//
+	// Хил = maxObjStmMembers × maxObjStmBytes: бичигчид ObjStm-ийг жижиг хэсэглэдэг (qpdf 100, pdf-lib 50, iText 200
+	// гишүүн), FlateDecode ObjStm-ийн задалсан нийт урт ≤ maxObjStmBytes тул ObjStm бүр ≤ 200 гишүүнтэй баримт хэмжээнээсээ
+	// үл хамааран хэзээ ч энэ хилд хүрэхгүй (Σ хос × урт ≤ 200 × Σ урт). 1 GiB байхдаа ~70k+ tag объекттой (200-аар
+	// хэсэглэсэн, ~5 MiB задалсан ObjStm) хууль ёсны баримтыг PDF_INVALID болгодог байв (corpus v16). Ганц том ObjStm
+	// (100k гишүүн) хил давсан хэвээр.
+	maxObjStmMembers = 200
+	maxObjStmWork    = maxObjStmMembers * maxObjStmBytes
 )
 
 // ErrStructure — PDF-ийн бүтэц хэт гүн давхарласан эсвэл хэт төвөгтэй (CheckStructure).

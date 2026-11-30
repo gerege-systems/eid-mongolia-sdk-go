@@ -1,11 +1,8 @@
 package validate
 
 import (
-	"bytes"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/asn1"
-	"slices"
 	"sync"
 	"time"
 
@@ -50,9 +47,8 @@ func covered(dss *RawDSS, cert, issuer *x509.Certificate, at, now time.Time) boo
 		if resp == nil || resp.Status != ocsp.Good || !OCSPCertIDMatches(der, cert, issuer) {
 			continue
 		}
-		// Delegated responder: олгогчийн гаргасан, nocheck-тэй байх ёстой (ParseResponse гарын үсэг ба EKU-г шалгасан).
-		if resp.Certificate != nil && !bytes.Equal(resp.Certificate.Raw, issuer.Raw) &&
-			!slices.ContainsFunc(resp.Certificate.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidOCSPNoCheck) }) {
+		// Delegated responder: олгогчийн гаргасан, OCSPSigning, nocheck, producedAt-д хүчинтэй (OCSPResponderOK).
+		if !OCSPResponderOK(resp, issuer) {
 			continue
 		}
 		if FreshAt(resp.ThisUpdate, resp.NextUpdate, at, now) {
@@ -60,7 +56,8 @@ func covered(dss *RawDSS, cert, issuer *x509.Certificate, at, now time.Time) boo
 		}
 	}
 	for i := range dss.CRLs {
-		if !dss.CRLMatches(i, cert, issuer) {
+		// Зөвхөн хүрээ нь энэ гэрчилгээг бүрэн агуулсан CRL (CRLScopeOf; delta / onlySomeReasons «good» биш).
+		if dss.CRLScope(i, cert, issuer) != CRLComplete {
 			continue
 		}
 		crl := dss.CRL(i)
@@ -82,7 +79,7 @@ type dssCache struct {
 	crls   []*x509.RevocationList // nil — задраагүй
 	parsed bool
 	ocsp   map[dssKey]*ocsp.Response
-	crlFor map[dssKey]bool
+	scope  map[dssKey]CRLScope
 }
 
 type dssKey struct {
@@ -92,7 +89,7 @@ type dssKey struct {
 
 func (d *RawDSS) cacheFor() *dssCache {
 	d.cacheOnce.Do(func() {
-		d.cache = &dssCache{ocsp: map[dssKey]*ocsp.Response{}, crlFor: map[dssKey]bool{}}
+		d.cache = &dssCache{ocsp: map[dssKey]*ocsp.Response{}, scope: map[dssKey]CRLScope{}}
 	})
 	return d.cache
 }
@@ -114,25 +111,25 @@ func (d *RawDSS) CRL(i int) *x509.RevocationList {
 	return c.crls[i]
 }
 
-// CRLMatches — CRLFor(CRL(i), cert, issuer) (олгогчийн гарын үсгийн шалгалт) нэг удаа; задрахгүй бол false.
-func (d *RawDSS) CRLMatches(i int, cert, issuer *x509.Certificate) bool {
+// CRLScope — CRLScopeOf(CRL(i), cert, issuer) (олгогчийн гарын үсгийн шалгалт) нэг удаа; задрахгүй бол CRLOutOfScope.
+func (d *RawDSS) CRLScope(i int, cert, issuer *x509.Certificate) CRLScope {
 	crl := d.CRL(i)
 	if crl == nil {
-		return false
+		return CRLOutOfScope
 	}
 	c := d.cacheFor()
 	k := dssKey{i, string(cert.Raw), string(issuer.Raw)}
 	c.mu.Lock()
-	ok, hit := c.crlFor[k]
+	sc, hit := c.scope[k]
 	c.mu.Unlock()
 	if hit {
-		return ok
+		return sc
 	}
-	ok = CRLFor(crl, cert, issuer)
+	sc = CRLScopeOf(crl, cert, issuer)
 	c.mu.Lock()
-	c.crlFor[k] = ok
+	c.scope[k] = sc
 	c.mu.Unlock()
-	return ok
+	return sc
 }
 
 // ocspPlain — ocsp.ParseResponseForCert(OCSPs[i], cert, issuer) нэг удаа; алдаа бол nil.

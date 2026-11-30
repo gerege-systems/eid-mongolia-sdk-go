@@ -1,0 +1,432 @@
+package pades
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/binary"
+	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/cryptobyte"
+	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
+	"golang.org/x/crypto/ocsp"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/core"
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/validate"
+)
+
+// validate corpus v16 (README «v16»): 2026-11-27-ны review-ийн үлдсэн дөрвөн цоорхой. Бүгд offline; оролт = golden
+// output quartz-pdf13.pdf-ийн гарын үсгийн revision + өөр DSS (v4-тэй ижил арга), эсвэл ObjStm-ийн хэлбэр. -update нэг
+// удаа бичнэ (байгаа файлыг дахин бичихгүй).
+//
+//  1. CRL-ийн хүрээ (validate.CRLScopeOf): иргэний OCSP ба 04-ийн CRL хасагдаж, доорх 04 CRL нэмэгдсэн.
+//  2. DSS-ийн OCSP-ийн delegated responder (validate.OCSPResponderOK): иргэний OCSP-г 04-ийн responder зурсан, 04 CRL-гүй.
+//  3. TSA-ийн гэрчилгээний цуцлалт: TSA-ийн OCSP ба 04 CRL-ийг сольсон/хассан.
+//  4. ObjStm-ийн ажлын хил (200 × 32 MiB): 200-аар хэсэглэсэн том tagged баримт (хуучин 1 GiB-д татгалзагддаг байсан), хилээс
+//     дээш ганц ObjStm.
+func v16Cases() []vCase {
+	in := func(name string) vCase {
+		return vCase{Name: name, Input: "validate/input/" + name + ".pdf", Offline: true}
+	}
+	return []vCase{
+		in("dss-crl-idp-user-certs"),        // IDP: DP = иргэний CDP, onlyContainsUserCerts → valid
+		in("dss-crl-noncritical-ext"),       // үл мэдэх non-critical өргөтгөл → valid
+		in("dss-crl-idp-ca-certs"),          // IDP onlyContainsCACerts → indeterminate
+		in("dss-crl-idp-other-dp"),          // IDP DP өөр URI → indeterminate
+		in("dss-crl-idp-some-reasons"),      // IDP onlySomeReasons → indeterminate (good-ийн нотолгоо биш)
+		in("dss-crl-idp-indirect"),          // IDP indirectCRL → indeterminate
+		in("dss-crl-delta"),                 // Delta CRL Indicator (цэвэр) → indeterminate
+		in("dss-crl-delta-revoked"),         // цэвэр бүрэн CRL + иргэнийг агуулсан delta → invalid / revoked
+		in("dss-crl-unknown-critical"),      // үл мэдэх critical өргөтгөл → indeterminate
+		in("dss-ocsp-delegated"),            // 04-ийн responder: OCSPSigning, nocheck, producedAt-д хүчинтэй → valid
+		in("dss-ocsp-delegated-nocheck"),    // nocheck-гүй → indeterminate
+		in("dss-ocsp-delegated-no-eku"),     // OCSPSigning-гүй → indeterminate
+		in("dss-ocsp-delegated-expired"),    // responder 2026-06-01-нд дууссан (producedAt-аас өмнө) → indeterminate
+		in("dss-ocsp-delegated-other-ca"),   // 05-ийн олгосон responder → indeterminate
+		in("dss-tsa-revoked"),               // TSA revoked T−1ц → timestamp_invalid
+		in("dss-tsa-revoked-after-signing"), // TSA revoked T+3с (genTime-аас хойш) → timestamp_invalid
+		in("dss-tsa-no-revocation"),         // TSA-ийн нотолгоо алга → revocation_unavailable
+		in("dss-tsa-crl-only"),              // TSA-д зөвхөн цэвэр 04 CRL → valid
+		in("objstm-chunked-large"),          // 900 хуудас, 90k tag объект, ObjStm бүр 200 гишүүн, B-B гарын үсэг → задарна
+		in("objstm-work-over-bound"),        // ганц ObjStm, ажил > 200 × 32 MiB → PDF_INVALID
+	}
+}
+
+// objStmWorkLimit — validate.maxObjStmWork (200 × 32 MiB; README v16).
+const objStmWorkLimit = 200 * (32 << 20)
+
+func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
+	t.Helper()
+	base, err := os.ReadFile(filepath.Join(goldenDir, "output", "quartz-pdf13.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca05 := v4CA05(t, p)
+	cit, tsa := p.citizen.cert, p.tsa.cert
+	T := goldenTime.UTC()
+	day := 24 * time.Hour
+	fresh := T.Add(5 * time.Second)
+	cdp := cit.CRLDistributionPoints[0]
+	crl := func(iss *gCert, exts []pkix.Extension, revoked ...x509.RevocationListEntry) []byte {
+		out, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(16), ThisUpdate: T.Add(-time.Hour),
+			NextUpdate: T.Add(30 * day), ExtraExtensions: exts, RevokedCertificateEntries: revoked}, iss.cert, iss.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	deltaInd, _ := asn1.Marshal(big.NewInt(15))
+	delta := pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 27}, Critical: true, Value: deltaInd}
+	unknown := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 16}
+	citRevoked := x509.RevocationListEntry{SerialNumber: cit.SerialNumber, RevocationTime: T.Add(-2 * time.Hour), ReasonCode: ocsp.KeyCompromise}
+
+	// Иргэний OCSP ба 04-ийн бүх CRL хасагдана; DSS-д зөвхөн crls (TSA-ийн OCSP хэвээр).
+	citCRL := func(crls ...[]byte) []byte {
+		return v16WithDSS(t, p, base, func(der []byte) bool { return ocspOf(der, cit, p.ca04.cert) }, nil, crls)
+	}
+	// Иргэний OCSP-г leaf-ээр сольж, 04-ийн CRL хасагдана.
+	citOCSP := func(leaf []byte) []byte {
+		return v16WithDSS(t, p, base, func(der []byte) bool { return ocspOf(der, cit, p.ca04.cert) }, [][]byte{leaf}, nil)
+	}
+	// TSA-ийн OCSP-г leaf-ээр (nil бол хасна) сольж, 04-ийн CRL-ийг crls-ээр.
+	tsaDSS := func(leaf []byte, crls ...[]byte) []byte {
+		var add [][]byte
+		if leaf != nil {
+			add = [][]byte{leaf}
+		}
+		return v16WithDSS(t, p, base, func(der []byte) bool { return ocspOf(der, tsa, p.ca04.cert) }, add, crls)
+	}
+	nb, na := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	delegated := func(parent *gCert, eku, nocheck bool, notBefore, notAfter time.Time, status int, revokedAt time.Time, serial *big.Int) []byte {
+		r := v16Responder(t, parent, eku, nocheck, notBefore, notAfter)
+		out, err := ocsp.CreateResponse(p.ca04.cert, r.cert, ocsp.Response{Status: status, SerialNumber: serial, ThisUpdate: fresh,
+			NextUpdate: fresh.Add(day), RevokedAt: revokedAt, RevocationReason: ocsp.KeyCompromise, IssuerHash: crypto.SHA1,
+			Certificate: r.cert}, r.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	tsaOCSP := func(status int, revokedAt time.Time) []byte {
+		return tOCSP(t, p, p.ca04.cert, tsa.SerialNumber, status, fresh, fresh.Add(day), revokedAt)
+	}
+	clean04 := crl(p.ca04, nil)
+	return map[string][]byte{
+		"dss-crl-idp-user-certs":   citCRL(crl(p.ca04, []pkix.Extension{vIDPExt([]string{cdp}, true, false, false, false)})),
+		"dss-crl-noncritical-ext":  citCRL(crl(p.ca04, []pkix.Extension{{Id: unknown, Value: []byte{0x05, 0x00}}})),
+		"dss-crl-idp-ca-certs":     citCRL(crl(p.ca04, []pkix.Extension{vIDPExt(nil, false, true, false, false)})),
+		"dss-crl-idp-other-dp":     citCRL(crl(p.ca04, []pkix.Extension{vIDPExt([]string{"http://crl.pki.test/04-part2.crl"}, false, false, false, false)})),
+		"dss-crl-idp-some-reasons": citCRL(crl(p.ca04, []pkix.Extension{vIDPExt([]string{cdp}, false, false, true, false)})),
+		"dss-crl-idp-indirect":     citCRL(crl(p.ca04, []pkix.Extension{vIDPExt([]string{cdp}, false, false, false, true)})),
+		"dss-crl-delta":            citCRL(crl(p.ca04, []pkix.Extension{delta})),
+		"dss-crl-delta-revoked":    citCRL(clean04, crl(p.ca04, []pkix.Extension{delta}, citRevoked)),
+		"dss-crl-unknown-critical": citCRL(crl(p.ca04, []pkix.Extension{{Id: unknown, Critical: true, Value: []byte{0x05, 0x00}}})),
+
+		"dss-ocsp-delegated":          citOCSP(delegated(p.ca04, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-nocheck":  citOCSP(delegated(p.ca04, true, false, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-no-eku":   citOCSP(delegated(p.ca04, false, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-expired":  citOCSP(delegated(p.ca04, true, true, nb, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-other-ca": citOCSP(delegated(ca05, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+
+		"dss-tsa-revoked":               tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(-time.Hour))),
+		"dss-tsa-revoked-after-signing": tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(3*time.Second))),
+		"dss-tsa-no-revocation":         tsaDSS(nil),
+		"dss-tsa-crl-only":              tsaDSS(nil, clean04),
+
+		"objstm-chunked-large":   vSignWith(t, p, v16Tagged(t, 90000), p.citizen, "GOLDEN TESTOV", vSigOpts{}),
+		"objstm-work-over-bound": vManyMembersPDF(v16OverBound()),
+	}
+}
+
+// v16Tagged — vTaggedPDF(paras, 200); хуучин 1 GiB хил давсныг баталгаажуулна.
+func v16Tagged(t *testing.T, paras int) []byte {
+	t.Helper()
+	doc, work := vTaggedPDF(paras, 200)
+	if work <= 1<<30 || work > objStmWorkLimit {
+		t.Fatalf("tagged %d: ObjStm ажил %d (1 GiB < ажил ≤ хил байх ёстой)", paras, work)
+	}
+	return doc
+}
+
+// v16OverBound — vManyMembersPDF(n)-ийн ажил (n × задалсан урт) objStmWorkLimit-ээс хэтрэх хамгийн бага n.
+func v16OverBound() int {
+	n, l := 0, 0
+	for {
+		add := len(strconv.Itoa(n+2)) + len(strconv.Itoa(2*n)) + 2 + 2
+		n, l = n+1, l+add
+		if int64(n)*int64(l) > objStmWorkLimit {
+			return n
+		}
+	}
+}
+
+// ocspOf — der нь cert-ийн (олгогч issuer) OCSP хариу эсэх.
+func ocspOf(der []byte, cert, issuer *x509.Certificate) bool {
+	r, err := ocsp.ParseResponseForCert(der, cert, issuer)
+	return err == nil && r.SerialNumber.Cmp(cert.SerialNumber) == 0
+}
+
+// v16WithDSS — base-ийн эхний гарын үсгийн revision дээр DSS-ийг дахин угсарна: dropOCSP-д тохирсон OCSP ба 04-ийн бүх
+// CRL-ийг хасаад addOCSP / addCRL нэмнэ; бусад нотолгоо, гэрчилгээ хэвээр.
+func v16WithDSS(t *testing.T, p *goldenPKI, base []byte, dropOCSP func([]byte) bool, addOCSP, addCRL [][]byte) []byte {
+	t.Helper()
+	raws, err := validate.Extract(base)
+	if err != nil || len(raws) != 1 || raws[0].DSS == nil {
+		t.Fatalf("base: %v", err)
+	}
+	signed := base[:raws[0].SignedEnd]
+	sigs, _, _, err := scanSignatures(signed)
+	if err != nil || len(sigs) != 1 || len(sigs[0].byteRange) != 4 {
+		t.Fatalf("ByteRange: %v", err)
+	}
+	contents, err := core.SignatureContents(signed, [4]int64(sigs[0].byteRange))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := core.DSS{Certs: raws[0].DSS.Certs, Contents: contents}
+	for _, der := range raws[0].DSS.OCSPs {
+		if !dropOCSP(der) {
+			d.OCSPs = append(d.OCSPs, der)
+		}
+	}
+	for _, der := range raws[0].DSS.CRLs {
+		if c, err := x509.ParseRevocationList(der); err == nil && bytes.Equal(c.RawIssuer, p.ca04.cert.RawSubject) {
+			continue
+		}
+		d.CRLs = append(d.CRLs, der)
+	}
+	d.OCSPs = append(d.OCSPs, addOCSP...)
+	d.CRLs = append(d.CRLs, addCRL...)
+	out, err := core.AppendDSS(signed, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// v16Responder — parent-ийн олгосон OCSP responder (RSA-2048; eku — id-kp-OCSPSigning, nocheck — id-pkix-ocsp-nocheck).
+func v16Responder(t *testing.T, parent *gCert, eku, nocheck bool, notBefore, notAfter time.Time) *gCert {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(3000 + time.Now().UnixNano()%1000000), NotBefore: notBefore, NotAfter: notAfter,
+		Subject: pkix.Name{CommonName: "TEST ONLY Golden OCSP Responder", Country: []string{"MN"}}, KeyUsage: x509.KeyUsageDigitalSignature}
+	if eku {
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning}
+	}
+	if nocheck {
+		tmpl.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1, 5}, Value: []byte{0x05, 0x00}}}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent.cert, &key.PublicKey, parent.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return &gCert{cert: c, key: key}
+}
+
+// vIDPExt — Issuing Distribution Point (RFC 5280 §5.2.5, critical): uris → distributionPoint fullName (URI);
+// onlyContainsUserCerts / onlyContainsCACerts / onlySomeReasons (keyCompromise) / indirectCRL.
+func vIDPExt(uris []string, user, ca, someReasons, indirect bool) pkix.Extension {
+	var b cryptobyte.Builder
+	flag := func(b *cryptobyte.Builder, tag int, on bool) {
+		if on {
+			b.AddASN1(cbasn1.Tag(tag).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddUint8(0xff) })
+		}
+	}
+	b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
+		if len(uris) > 0 {
+			b.AddASN1(cbasn1.Tag(0).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) {
+				b.AddASN1(cbasn1.Tag(0).Constructed().ContextSpecific(), func(b *cryptobyte.Builder) {
+					for _, u := range uris {
+						b.AddASN1(cbasn1.Tag(6).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes([]byte(u)) })
+					}
+				})
+			})
+		}
+		flag(b, 1, user)
+		flag(b, 2, ca)
+		if someReasons {
+			b.AddASN1(cbasn1.Tag(3).ContextSpecific(), func(b *cryptobyte.Builder) { b.AddBytes([]byte{0x06, 0x40}) })
+		}
+		flag(b, 4, indirect)
+	})
+	return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: b.BytesOrPanic()}
+}
+
+// vTaggedPDF — бүтцийн хувьд бодит tagged PDF (гарын үсэггүй): paras/100 хуудас (FlateDecode content, MCID бүхий 100
+// мөр), StructTreeRoot → Document → Sect (хуудас бүрд) → P (MCID), ParentTree (10 хуудас тутам Kids навч), бүх толь
+// perStream гишүүнтэй FlateDecode ObjStm-д (iText 200, qpdf 100), xref stream /W [1 4 2]. work — урьдчилсан шалгалтын
+// ObjStm-ийн ажил Σ (гишүүн × задалсан урт).
+func vTaggedPDF(paras, perStream int) (doc []byte, work int64) {
+	pages := (paras + 99) / 100
+	const base = 7
+	pageNum := func(k int) int { return base + 3*k }
+	pBase := base + 3*pages
+	leaves := (pages + 9) / 10
+	leafBase := pBase + paras
+	objs := map[int]string{} // ObjStm-д орох толь
+	ref := func(n int) string { return strconv.Itoa(n) + " 0 R" }
+	var kids, sects, leafRefs bytes.Buffer
+	for k := range pages {
+		fmt.Fprintf(&kids, "%s ", ref(pageNum(k)))
+		fmt.Fprintf(&sects, "%s ", ref(pageNum(k)+2))
+	}
+	for l := range leaves {
+		fmt.Fprintf(&leafRefs, "%s ", ref(leafBase+l))
+	}
+	objs[1] = "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 3 0 R /MarkInfo << /Marked true >> /Lang (mn-MN) >>"
+	objs[2] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", kids.String(), pages)
+	objs[3] = fmt.Sprintf("<< /Type /StructTreeRoot /K 5 0 R /ParentTree 6 0 R /ParentTreeNextKey %d >>", pages)
+	objs[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+	objs[5] = fmt.Sprintf("<< /Type /StructElem /S /Document /P 3 0 R /K [%s] >>", sects.String())
+	objs[6] = fmt.Sprintf("<< /Kids [%s] >>", leafRefs.String())
+	contents := map[int][]byte{}
+	for k := range pages {
+		lo, hi := k*100, min(paras, (k+1)*100)
+		var pk, cs bytes.Buffer
+		cs.WriteString("BT /F1 7 Tf 8 TL 40 810 Td\n")
+		for i := lo; i < hi; i++ {
+			fmt.Fprintf(&pk, "%s ", ref(pBase+i))
+			fmt.Fprintf(&cs, "/P <</MCID %d>> BDC (Paragraph %d on page %d) Tj T* EMC\n", i-lo, i+1, k+1)
+			objs[pBase+i] = fmt.Sprintf("<< /Type /StructElem /S /P /P %s /Pg %s /K %d >>", ref(pageNum(k)+2), ref(pageNum(k)), i-lo)
+		}
+		cs.WriteString("ET\n")
+		contents[pageNum(k)+1] = zdeflate(cs.Bytes())
+		objs[pageNum(k)] = fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> "+
+			"/Contents %s /StructParents %d /Tabs /S >>", ref(pageNum(k)+1), k)
+		objs[pageNum(k)+2] = fmt.Sprintf("<< /Type /StructElem /S /Sect /P 5 0 R /K [%s] >>", pk.String())
+	}
+	for l := range leaves {
+		var nums bytes.Buffer
+		lo, hi := l*10, min(pages, (l+1)*10)
+		for k := lo; k < hi; k++ {
+			fmt.Fprintf(&nums, "%d [", k)
+			for i := k * 100; i < min(paras, (k+1)*100); i++ {
+				fmt.Fprintf(&nums, "%s ", ref(pBase+i))
+			}
+			nums.WriteString("] ")
+		}
+		objs[leafBase+l] = fmt.Sprintf("<< /Limits [%d %d] /Nums [%s] >>", lo, hi-1, nums.String())
+	}
+	dictNums := make([]int, 0, len(objs))
+	for n := range objs {
+		dictNums = append(dictNums, n)
+	}
+	slices.Sort(dictNums)
+	next := leafBase + leaves
+	type loc struct{ stm, idx int }
+	inStm := map[int]loc{}
+	offsets := map[int]int{}
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+	for k := range pages {
+		n := pageNum(k) + 1
+		offsets[n] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n<< /Filter /FlateDecode /Length %d >>\nstream\n", n, len(contents[n]))
+		b.Write(contents[n])
+		b.WriteString("\nendstream\nendobj\n")
+	}
+	for s := 0; s < len(dictNums); s += perStream {
+		chunk := dictNums[s:min(len(dictNums), s+perStream)]
+		var hdr, body bytes.Buffer
+		for i, n := range chunk {
+			fmt.Fprintf(&hdr, "%d %d ", n, body.Len())
+			body.WriteString(objs[n])
+			body.WriteByte('\n')
+			inStm[n] = loc{next, i}
+		}
+		data := append(hdr.Bytes(), body.Bytes()...)
+		work += int64(len(chunk)) * int64(len(data))
+		z := zdeflate(data)
+		offsets[next] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n", next, len(chunk), hdr.Len(), len(z))
+		b.Write(z)
+		b.WriteString("\nendstream\nendobj\n")
+		next++
+	}
+	xref := next
+	offsets[xref] = b.Len()
+	var rows bytes.Buffer
+	row := func(typ byte, f2 uint32, f3 uint16) {
+		var r [7]byte
+		r[0] = typ
+		binary.BigEndian.PutUint32(r[1:5], f2)
+		binary.BigEndian.PutUint16(r[5:7], f3)
+		rows.Write(r[:])
+	}
+	for n := 0; n <= xref; n++ {
+		switch l, ok := inStm[n]; {
+		case n == 0:
+			row(0, 0, 65535)
+		case ok:
+			row(2, uint32(l.stm), uint16(l.idx)) // #nosec G115 -- тестийн жижиг тоо
+		default:
+			row(1, uint32(offsets[n]), 0) // #nosec G115 -- тестийн файл < 4 GiB
+		}
+	}
+	z := zdeflate(rows.Bytes())
+	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n", xref, xref+1, len(z))
+	b.Write(z)
+	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", offsets[xref])
+	return b.Bytes(), work
+}
+
+func zdeflate(b []byte) []byte {
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	_, _ = w.Write(b)
+	_ = w.Close()
+	return z.Bytes()
+}
+
+// TestObjStmWorkRealisticLarge — 10 MiB-ийн хязгаарт (ValidatePDF, Prepare ~9.75 MiB) ойр, хууль ёсны бичигчийн хэлбэртэй
+// том tagged баримт: 1500 хуудас, 150k P элемент, ObjStm бүр 200 гишүүн (~12 MiB задалсан ObjStm, хуучин дүрмийн ажил
+// ≈ 2.3 GiB > 1 GiB) — CheckStructure-ийг давж, гарын үсэгтэй хувилбар нь бүрэн бүтэн гарын үсэг болж задарна.
+func TestObjStmWorkRealisticLarge(t *testing.T) {
+	p := loadOrCreatePKI(t)
+	doc, work := vTaggedPDF(150000, 200)
+	t.Logf("tagged: %d bytes, ObjStm work %d (%.2f GiB)", len(doc), work, float64(work)/(1<<30))
+	if work <= 1<<30 || work > objStmWorkLimit || len(doc) > validate.MaxPAdESInputBytes {
+		t.Fatalf("тестийн баримт: %d байт, ажил %d", len(doc), work)
+	}
+	start := time.Now()
+	if err := validate.CheckStructure(doc); err != nil {
+		t.Fatalf("CheckStructure: %v", err)
+	}
+	t.Logf("CheckStructure: %v", time.Since(start))
+	start = time.Now()
+	if _, err := ValidatePDF(context.Background(), doc, ValidateOptions{Offline: true}); ErrorCode(err) != CodePDFNoSignature {
+		t.Fatalf("ValidatePDF (гарын үсэггүй): %v", err)
+	}
+	t.Logf("ValidatePDF unsigned: %v", time.Since(start))
+	signed := vSignWith(t, p, doc, p.citizen, "GOLDEN TESTOV", vSigOpts{})
+	start = time.Now()
+	rep, err := ValidatePDF(context.Background(), signed, ValidateOptions{Offline: true, Time: goldenNow,
+		Roots: vPEMs(t, []string{"golden/pki/root.pem"}), Issuers: vPEMs(t, []string{"golden/pki/04.pem"})})
+	t.Logf("ValidatePDF signed (%d bytes): %v", len(signed), time.Since(start))
+	if err != nil || len(rep.Signatures) != 1 {
+		t.Fatalf("ValidatePDF: %v", err)
+	}
+	s := rep.Signatures[0]
+	if !s.CoversWholeDocument || !s.ChainTrusted || slices.ContainsFunc(s.Problems, func(p string) bool {
+		return p == validate.ProblemIntegrity || p == validate.ProblemMalformed
+	}) {
+		t.Fatalf("%s %v covers=%v", s.Indication, s.Problems, s.CoversWholeDocument)
+	}
+}

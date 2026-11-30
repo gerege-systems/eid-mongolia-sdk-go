@@ -95,7 +95,7 @@ func vCases() []vCase {
 		{Name: "encrypted-aes-128", Input: "validate/input/encrypted-aes-128.pdf", Offline: true},
 		{Name: "encrypted-aes-256", Input: "validate/input/encrypted-aes-256.pdf", Offline: true},
 		{Name: "encrypted-user-password", Input: "validate/input/encrypted-rc4-128-userpw.pdf", Offline: true},
-	}, append(append(v4Cases(), sealVCases()...), hardeningVCases()...)...)
+	}, append(append(append(v4Cases(), sealVCases()...), hardeningVCases()...), v16Cases()...)...)
 }
 
 // vResponses — онлайн тохиолдлын OCSP/CRL хариу (тестийн 04-ийн түлхүүрээр). Шалгах цаг = goldenNow.
@@ -284,6 +284,9 @@ func vUpdate(t *testing.T, mpath string) {
 	for name, b := range hardeningVInputs(t, p) {
 		write(name+".pdf", b)
 	}
+	for name, b := range v16Inputs(t, p) {
+		write(name+".pdf", b)
+	}
 
 	m := vManifest{
 		Comment: "ValidatePDF conformance — ТЕСТИЙН PKI (golden/pki). Go pades.ValidatePDF, TS validatePdf, CA validate.ValidatePDF " +
@@ -450,4 +453,4 @@ func (ht handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // validateCorpusVersion — pades/testdata/validate-ийн хувилбар (README); шинэ тохиолдол нэмэх эсвэл хүлээгдэх тайлан
 // өөрчлөгдөх бүрд өсгөнө.
-const validateCorpusVersion = 15
+const validateCorpusVersion = 16

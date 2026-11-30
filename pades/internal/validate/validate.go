@@ -423,10 +423,23 @@ func (v *Validator) evaluateSignature(r RawSignature) SignatureReport {
 	// (мэдүүлсэн /M цаг баталгаагүй тул итгэлийн шийдвэрт ашиглахгүй).
 	at := v.now()
 	var tsChain []*x509.Certificate
+	tsaUnknown := false
 	if r.Timestamp != nil {
 		ts, chain, ok := v.evaluateTimestamp(*r.Timestamp)
 		tsChain = chain
 		s.Timestamp = ts
+		if ok {
+			// TSA-ийн гэрчилгээний цуцлалт — гарын үсэг зурагчийнхтай ижил эх сурвалж (Status: DSS / онлайн), токены цагаар.
+			switch v.tsaRevocation(chain, ts.Time) {
+			case "revoked":
+				// Цуцлагдсан TSA түлхүүр дурын genTime бичиж чадна — токен өөрөө цуцлалтаас өмнө гарсныг батлахгүй
+				// (цагийн мөрийг батлах дараагийн баримтын цагийн тэмдгийг энэ шалгагч үнэлдэггүй) тул цуцалсан цаг ямар
+				// ч байсан цагийн тэмдэгт итгэхгүй.
+				ts.Trusted, ok = false, false
+			case "unknown":
+				tsaUnknown = true
+			}
+		}
 		if ok {
 			t := ts.Time
 			s.SigningTime = &t
@@ -462,6 +475,10 @@ func (v *Validator) evaluateSignature(r RawSignature) SignatureReport {
 		if trusted {
 			s.Problems = append(s.Problems, ProblemRevocationUnknown)
 		}
+	}
+	// TSA-ийн цуцлалт тогтоогдоогүй — гарын үсэг зурагчийнхтай адил «хүчинтэй» гэж хэлэхгүй (цагийн тэмдгийг ашигласан ч).
+	if tsaUnknown && !slices.Contains(s.Problems, ProblemRevocationUnknown) {
+		s.Problems = append(s.Problems, ProblemRevocationUnknown)
 	}
 	// Манай doc-signer (платформын түлхүүр) зурсан нь батлагдсан үед л /Name нь платформын баталгаа: энэ
 	// түлхүүрээр зөвхөн платформ зурдаг байсан бөгөөд /Name-ийг иргэний гэрчилгээнээс бичдэг (устсан stamp). Энд
@@ -520,6 +537,23 @@ func (v *Validator) evaluateTimestamp(r RawTimestamp) (*TimestampInfo, []*x509.C
 	var chain []*x509.Certificate
 	chain, info.Trusted = v.verifyAt(tsa, parseCerts(r.Certs), r.Time, x509.ExtKeyUsageTimeStamping)
 	return info, chain, info.Trusted
+}
+
+// tsaRevocation — TSA-ийн гэрчилгээний (chain[0], олгогч chain[1]) цуцлалт at (токены genTime) цагт: "good" | "revoked" |
+// "unknown". Эх сурвалж нь гарын үсэг зурагчийнхтай ижил Status (pades: онлайн OCSP/CRL → баримтын DSS; CA: бүртгэл),
+// гэхдээ олгогч нь манай 04/05 байх шаардлагагүй — нотолгоо нь гинжийн олгогчийнх байх ёстой (Status-ийн дүрэм).
+func (v *Validator) tsaRevocation(chain []*x509.Certificate, at time.Time) string {
+	if len(chain) < 2 || v.Status == nil {
+		return "unknown"
+	}
+	st, err := v.Status.CertStatus(chain[0], chain[1], at)
+	switch {
+	case err != nil, !st.Issued:
+		return "unknown"
+	case st.Revoked:
+		return "revoked"
+	}
+	return "good"
 }
 
 func (v *Validator) pool(extra []*x509.Certificate) *x509.CertPool {

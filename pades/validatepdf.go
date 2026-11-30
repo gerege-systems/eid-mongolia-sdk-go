@@ -215,13 +215,17 @@ func (s *onlineStatus) crl(cert, issuer *x509.Certificate) (validate.CertStatus,
 			continue
 		}
 		crl, err := x509.ParseRevocationList(der)
-		if err != nil || !validate.CRLFor(crl, cert, issuer) {
+		if err != nil {
 			continue
 		}
-		if t, listed := validate.CRLListed(crl, cert); listed {
+		scope := validate.CRLScopeOf(crl, cert, issuer)
+		if scope == validate.CRLOutOfScope {
+			continue
+		}
+		if t, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
 			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: t}, true
 		}
-		if validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now) {
+		if scope == validate.CRLComplete && validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now) {
 			return validate.CertStatus{Issued: true}, true
 		}
 	}
