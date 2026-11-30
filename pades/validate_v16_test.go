@@ -453,7 +453,7 @@ func zdeflate(b []byte) []byte {
 // TestObjStmWorkRealisticLarge — 10 MiB-ийн хязгаарт (ValidatePDF, Prepare ~9.75 MiB) багтах, хууль ёсны бичигчийн хэлбэртэй
 // том tagged баримт: 1500 хуудас, 150k P элемент, ObjStm бүр 200 гишүүн (~12 MiB задалсан ObjStm; v14-ийн ажил ≈ 2.6 GiB >
 // 1 GiB) — хоёр хилд багтаж CheckStructure-ийг давна; -race-гүй үед гарын үсэгтэй хувилбар end-to-end задарна (CI-д
-// ~7 с; -race-тэй ~2 мин тул алгасна — end-to-end-ийг корпусын objstm-chunked-large хамарна).
+// ~10 с; -race-тэй ~2 мин тул алгасна — end-to-end-ийг корпусын objstm-chunked-large хамарна).
 func TestObjStmWorkRealisticLarge(t *testing.T) {
 	doc, work, reads := vTaggedPDF(150000, 200, 0)
 	t.Logf("tagged: %d bytes, ObjStm work %d (%.2f GiB), pair reads %d", len(doc), work, float64(work)/(1<<30), reads)

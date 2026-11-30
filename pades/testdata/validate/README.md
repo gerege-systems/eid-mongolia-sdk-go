@@ -152,7 +152,7 @@
     v14) and length = decompressed length (uncompressed: min(rest of file, direct `/Length`)); reject when
     Σ pairs × length > 200 × 32 MiB = 6 710 886 400 (inflate work) **or** Σ pairs² > 2^26 = 67 108 864 (header
     tokenisation work). Measured on the Go reader (CI, 2026-12-01): the heaviest shape at each bound takes ~3 s
-    (200 members × 32 MiB) resp. ~8 s (one stream of 8 192 members; 22 497 members took 61 s). Any document whose FlateDecode
+    (200 members × 32 MiB) resp. ~10 s (one stream of 8 192 members; 22 497 members took 61 s). Any document whose FlateDecode
     object streams hold ≤ 200 members each stays below the first bound (32 MiB inflate budget) and below the second up to
     335 544 such members; a realistic 1 500-page tagged document (150 000 elements, ~3.3 MB) uses 2.6 GiB / 3·10^7.
 - CA-д `session_id`, `doc_id`, `on_behalf_of_*`, `stamp_lookup` (бүртгэлээс), `key_medium` (бүртгэлээс) нэмэгдэж болно;

@@ -19,9 +19,9 @@ must do" line each; every earlier report is unchanged.
 - **Object-stream work bound** (`nesting.go`): Σ (header pairs × inflated length) was capped at 1 GiB, which rejected
   legitimate tagged documents whose object streams are chunked by 200 (iText) once they held ~70k objects. Replaced by
   two bounds measured on the reader in CI: Σ pairs × length ≤ 200 × 32 MiB (inflate work; worst shape ~3 s) and
-  Σ pairs² ≤ 2^26 (header tokenisation; worst shape, one stream of 8 192 members, ~8 s — 22 497 members took 61 s).
+  Σ pairs² ≤ 2^26 (header tokenisation; worst shape, one stream of 8 192 members, ~10 s — 22 497 members took 61 s).
   Documents with ≤ 200 members per object stream pass up to 335k members; a realistic 1 500-page tagged document
-  (150k elements) validates in ~7 s.
+  (150k elements) validates in ~10 s.
 - Behaviour visible to integrators: documents whose DSS/online revocation evidence relies on out-of-scope CRLs or on a
   delegated responder without nocheck, or whose TSA certificate has no revocation evidence, are now `indeterminate`
   (`revocation_unavailable`); a revoked TSA makes the timestamp untrusted. Documents produced by eID clients (TSA
