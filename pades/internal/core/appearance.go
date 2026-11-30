@@ -410,34 +410,23 @@ func pageGeometry(page pdf.Value) (box [4]int, rot int, err error) {
 	return box, rot, nil
 }
 
-// nthPage — /Pages модны n дэх (1-ээс) /Page (модны дарааллаар, гүн ≤ 32).
-func nthPage(v pdf.Value, n int) (pdf.Value, bool) {
-	var walk func(v pdf.Value, depth int) (pdf.Value, bool)
-	walk = func(v pdf.Value, depth int) (pdf.Value, bool) {
-		if depth > maxSerializeDepth {
-			return pdf.Value{}, false
-		}
-		switch v.Key("Type").Name() {
-		case "Page":
-			n--
-			return v, n == 0
-		case "Pages":
-			kids := v.Key("Kids")
-			for i := range kids.Len() {
-				if p, ok := walk(kids.Index(i), depth+1); ok {
-					return p, true
-				}
-				if n <= 0 {
-					break
-				}
-			}
-		}
-		return pdf.Value{}, false
-	}
+// nthPage — /Pages модны n дэх (1-ээс) /Page (модны дарааллаар, гүн ≤ 32; walkPages-ийн зангилааны хязгаартай).
+func nthPage(v pdf.Value, n int) (pdf.Value, bool, error) {
 	if n < 1 {
-		return pdf.Value{}, false
+		return pdf.Value{}, false, nil
 	}
-	return walk(v, 0)
+	var found pdf.Value
+	ok := false
+	err := walkPages(v, func(p pdf.Value) bool {
+		if n--; n == 0 {
+			found, ok = p, true
+		}
+		return n > 0
+	})
+	if err != nil {
+		return pdf.Value{}, false, err
+	}
+	return found, ok, nil
 }
 
 // PageCount — баримтын /Pages модны /Page объектын тоо (модыг тоолно, /Count-д итгэхгүй).
@@ -451,22 +440,13 @@ func PageCount(doc []byte) (n int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	var walk func(v pdf.Value, depth int)
-	walk = func(v pdf.Value, depth int) {
-		if depth > maxSerializeDepth || n > 1<<16 {
-			return
-		}
-		switch v.Key("Type").Name() {
-		case "Page":
-			n++
-		case "Pages":
-			kids := v.Key("Kids")
-			for i := range kids.Len() {
-				walk(kids.Index(i), depth+1)
-			}
-		}
+	err = walkPages(inc.root().Key("Pages"), func(pdf.Value) bool {
+		n++
+		return n <= 1<<16
+	})
+	if err != nil {
+		return 0, err
 	}
-	walk(inc.root().Key("Pages"), 0)
 	return n, nil
 }
 
@@ -484,7 +464,10 @@ func DefaultStampPage(doc []byte, verifyURI string) (page, n int, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	pages := pageList(inc.root().Key("Pages"))
+	pages, err := pageList(inc.root().Key("Pages"))
+	if err != nil {
+		return 0, 0, err
+	}
 	n = len(pages)
 	for i := n - 1; i >= 0; i-- {
 		if !isVerifyPage(pages[i], verifyURI) {

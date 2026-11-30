@@ -151,7 +151,9 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		// Үл харагдах (digitorus createVisualSignature, invisible): эхний хуудас.
 		var fld bytes.Buffer
 		fld.WriteString("<<\n  /Type /Annot\n  /Subtype /Widget\n  /Rect [0 0 0 0]\n")
-		page, hasPage = firstPage(root.Key("Pages"), 0)
+		if page, hasPage, err = firstPage(root.Key("Pages")); err != nil {
+			return nil, err
+		}
 		if hasPage {
 			p := page.GetPtr()
 			fmt.Fprintf(&fld, "  /P %d %d R\n", p.GetID(), p.GetGen())
@@ -162,7 +164,10 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		if sigName(signerName) == "" || strings.TrimSpace(signerName) != vis.Name {
 			return nil, fmt.Errorf("%w: /Name бичигдэхгүй нэр", ErrAppearance)
 		}
-		if page, hasPage = nthPage(root.Key("Pages"), vis.Page); !hasPage {
+		if page, hasPage, err = nthPage(root.Key("Pages"), vis.Page); err != nil {
+			return nil, err
+		}
+		if !hasPage {
 			return nil, fmt.Errorf("%w: хуудас %d алга", ErrAppearance, vis.Page)
 		}
 		box, rot, err := pageGeometry(page)
@@ -214,7 +219,9 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		}
 		if tm := vis.Tamper; tm != nil && tm.AnnotsPage != 0 {
 			if hasPage = tm.AnnotsPage > 0; hasPage {
-				page, _ = nthPage(root.Key("Pages"), tm.AnnotsPage)
+				if page, _, err = nthPage(root.Key("Pages"), tm.AnnotsPage); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -415,23 +422,9 @@ func SignerDisplayName(cert *x509.Certificate) string {
 	return cert.Subject.CommonName
 }
 
-// firstPage — /Pages модноос эхний /Page (digitorus findFirstPage; гүнийг хязгаарласан).
-func firstPage(v pdf.Value, depth int) (pdf.Value, bool) {
-	if depth > maxSerializeDepth {
-		return pdf.Value{}, false
-	}
-	switch v.Key("Type").Name() {
-	case "Page":
-		return v, true
-	case "Pages":
-		kids := v.Key("Kids")
-		for i := range kids.Len() {
-			if p, ok := firstPage(kids.Index(i), depth+1); ok {
-				return p, true
-			}
-		}
-	}
-	return pdf.Value{}, false
+// firstPage — /Pages модноос эхний /Page (digitorus findFirstPage; гүн ба зангилааны тоог walkPages хязгаарлана).
+func firstPage(v pdf.Value) (pdf.Value, bool, error) {
+	return nthPage(v, 1)
 }
 
 // pdfDate — "(D:YYYYMMDDHHmmSS+HH'mm')" (digitorus pdfDateTime; validator ownDate).
