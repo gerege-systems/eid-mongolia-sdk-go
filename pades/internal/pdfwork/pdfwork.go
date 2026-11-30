@@ -33,12 +33,12 @@ import (
 // library inflates up to the member). One pass over every member is bounded by validate.CheckStructure's object-stream
 // work (Σ header pairs × decoded length); the page walk adds pages × decoded length.
 //
-// Measured on the CI runner (TestWorkMeasureContract): re-lexing 1-byte tokens runs at ~57 ns per charged byte, a
-// member lookup in a 32 MiB-decoded stream at ~6.4 ns per charged decoded byte — so a hostile input that drives an
-// operation to both limits costs ~3.7 s + ~3.4 s. Legitimate large inputs (a 9 MB classic document with 9 000 pages
-// read whole, a 1 500-page tagged document in object streams, a page with 5 000 text runs over fonts in a 1 MiB
-// object stream) stay below a quarter of each limit. An input whose one pass over every object-stream member costs
-// more than MaxStm (CheckStructure allows up to 2^30) is refused.
+// Measured on the CI runner (TestWorkMeasureContract, 2026-12-01): 1-byte tokens re-lexed to MaxPlain take 2.3 s, a
+// member of a 32 MiB-decoded stream looked up to MaxStm 1.8 s, a 300 000-pair header scanned to MaxPlain 0.5 s — a
+// hostile input at both limits costs ~4 s. Legitimate large inputs use at most 13 % of MaxPlain and 7 % of MaxStm (a
+// 9 MB classic document with 9 000 pages read whole: 4.9 MB; a 1 500-page tagged document in object streams: 8.6 MB /
+// 36 MB; a page with 5 000 text runs over fonts in a 1 MiB object stream: 0.2 MB / 23 MB). An input whose one pass
+// over every object-stream member costs more than MaxStm (CheckStructure allows up to 2^30) is refused.
 const (
 	MaxPlain = 64 << 20
 	MaxStm   = 512 << 20
