@@ -4,15 +4,11 @@
 // The library caches nothing: every Key / Index that reaches a reference parses the object again, and a lookup of an
 // object inside an object stream re-inflates the stream and re-reads its header up to the object. Every reader the SDK
 // builds over an untrusted document is therefore made with Open, whose io.ReaderAt charges the operation's Budget, and
-// the loops that touch objects repeatedly read them through a Cache (each reference resolved once per reader).
-//
-// The only other readers are validate.checkObjStmGraph (CheckStructure: resolves each object-stream container named by
-// the xref once, reads its header dictionary, /Extends chains ≤ 64) — bounded by the container count, not by repeated
-// access.
+// the loops that touch objects repeatedly read them through a Cache (each reference resolved once per reader). That
+// includes validate.CheckStructure's own readers (checkObjStmGraph re-reads every container's /Extends chain).
 package pdfwork
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -24,23 +20,22 @@ import (
 
 // Default limits per SDK operation (one Budget shared by every reader of that operation).
 //
-// MaxPlain — bytes the library reads from the documents plus each object-stream lookup's header (the pairs it may
-// lex: up to the end of /N pairs or /First, whichever is later). Once a reader is open, every read is cut to readQuantum bytes (a short read the library's buffer and stream
+// MaxPlain — bytes the library reads from the documents. Once a reader is open, every read is cut to readQuantum bytes (a short read the library's buffer and stream
 // readers handle), so what is charged follows what the lexer consumes: an object costs its size rounded up to 64
 // bytes, however the file is laid out. A legitimate operation reads each object about once (the passes over all
 // objects share one cache).
 //
-// MaxStm — decoded object-stream bytes: each member lookup is charged its container's whole decoded length (the
-// library inflates up to the member, with no index or cache of its own — a pass over every member is O(decoded bytes ×
-// members per stream), and nothing exported lets a caller serve members from a decoded copy). One pass over every
-// member is what validate.CheckStructure bounds (Σ header pairs × decoded length ≤ 2^30); Prepare adds a page walk or
-// two (pages × decoded length). MaxStm = 2 GiB keeps every document CheckStructure accepts within one operation's
-// budget for a pass plus walks over a minority of pages.
+// MaxStm — decoded object-stream bytes: each member lookup is charged its container's whole decoded length, header
+// pairs included (the library inflates and re-reads the header up to the member, with no index or cache of its own —
+// a pass over every member is O(decoded bytes × members per stream), and nothing exported lets a caller serve members
+// from a decoded copy). One pass over every member is what validate.CheckStructure bounds (Σ header pairs × decoded
+// length ≤ 2^30); Prepare adds page walks (pages × decoded length). MaxStm = 1.5 GiB keeps every document
+// CheckStructure accepts within one operation's budget for a pass plus walks over a minority of pages.
 //
 // Measured on the CI runner by TestWorkMeasureContract (numbers in the PR / changelog).
 const (
-	MaxPlain = 128 << 20
-	MaxStm   = 2 << 30
+	MaxPlain = 64 << 20
+	MaxStm   = 3 << 29
 )
 
 // Budget — the work one SDK operation may do; shared by all its readers. Plain and Stm are what was charged.
@@ -85,7 +80,7 @@ func Rethrow(r any) {
 
 // Open — a library reader over doc whose reads are charged to b. It may panic (the library does); callers recover.
 func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
-	w := &reader{doc: doc, rd: bytes.NewReader(doc), b: b, stmAt: map[int64]int{}, stm: map[int]stmInfo{}}
+	w := &reader{doc: doc, rd: bytes.NewReader(doc), b: b, stmAt: map[int64]int{}, stm: map[int]stmInfo{}, inStm: map[uint64]bool{}}
 	r, err := pdf.NewReader(w, int64(len(doc)))
 	if err != nil {
 		return nil, err
@@ -99,7 +94,6 @@ func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
 type stmInfo struct {
 	measured bool
 	size     int64 // decoded length
-	header   int64 // /First: the header the lookup lexes
 }
 
 // reader — the io.ReaderAt behind a library reader. An object-stream container is recognised by the xref offset the
@@ -112,6 +106,7 @@ type reader struct {
 	rdr       *pdf.Reader
 	stmAt     map[int64]int // xref offset of an object-stream container → index in the xref
 	stm       map[int]stmInfo
+	inStm     map[uint64]bool // ids of in-stream objects
 	measuring bool
 }
 
@@ -134,6 +129,7 @@ func (w *reader) attach(r *pdf.Reader) error {
 	containers := map[uint64]bool{}
 	for i := 0; i < xs.Len(); i++ {
 		if e := xs.Index(i); e.FieldByName("inStream").Bool() {
+			w.inStm[e.FieldByName("ptr").FieldByName("id").Uint()] = true
 			containers[e.FieldByName("stream").FieldByName("id").Uint()] = true
 		}
 	}
@@ -170,12 +166,11 @@ func (w *reader) ReadAt(p []byte, off int64) (int, error) {
 			s = w.measure(id)
 		}
 		w.b.stm(s.size)
-		w.b.plain(s.header)
 	}
 	return w.rd.ReadAt(p, off)
 }
 
-// measure — container id's decoded length and header length, once per reader (the measurement is charged too).
+// measure — container id's decoded length, once per reader (the measurement is charged too).
 func (w *reader) measure(id int) (s stmInfo) {
 	w.measuring = true
 	defer func() {
@@ -190,45 +185,53 @@ func (w *reader) measure(id int) (s stmInfo) {
 	xs := w.rdr.Xref()
 	p := xs[id].Ptr()
 	v := w.rdr.Resolve(p, p)
-	rd := bufio.NewReader(io.LimitReader(v.Reader(), w.b.StmMax-w.b.Stm+1))
-	pairs := pairsEnd(rd, v.Key("N").Int64())
-	rest, _ := io.Copy(io.Discard, rd)
-	n := pairs + rest
+	// A header reference into an object stream (/Length, /Filter, /DecodeParms …) makes the library's Reader recurse
+	// into a member lookup of this container without end — a stack overflow no recover() catches. CheckStructure
+	// (checkObjStmGraph) rejects such a container; it measures as 0 here and is never decoded.
+	if w.refsIntoStream(v.RawData(), 0) {
+		return s
+	}
+	n, _ := io.Copy(io.Discard, io.LimitReader(v.Reader(), w.b.StmMax-w.b.Stm+1))
 	w.b.stm(n)
 	s.size = n
-	s.header = min(max(v.Key("First").Int64(), pairs), n)
 	return s
 }
 
-// pairsEnd — bytes read from rd up to the end of the n-th header pair (2n whitespace-separated tokens, %-comments
-// skipped; delimiters count as token bytes — an upper bound of what the library lexes for a lookup).
-func pairsEnd(rd *bufio.Reader, n int64) (pos int64) {
-	tokens, in := int64(0), false
-	for tokens < 2*n {
-		c, err := rd.ReadByte()
-		if err != nil {
-			return pos
+// refsIntoStream — raw (a stream's header, dictionaries and arrays in it, depth ≤ 32) holds a reference to an object
+// inside an object stream.
+func (w *reader) refsIntoStream(raw any, depth int) bool {
+	return refsInto(reflect.ValueOf(raw), depth, w.inStm)
+}
+
+func refsInto(v reflect.Value, depth int, in map[uint64]bool) bool {
+	if depth > 32 || !v.IsValid() {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		return !v.IsNil() && refsInto(v.Elem(), depth, in)
+	case reflect.Map:
+		it := v.MapRange()
+		for it.Next() {
+			if refsInto(it.Value(), depth+1, in) {
+				return true
+			}
 		}
-		pos++
-		switch {
-		case c == '%':
-			for c != '\n' && c != '\r' && err == nil {
-				if c, err = rd.ReadByte(); err == nil {
-					pos++
-				}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			if refsInto(v.Index(i), depth+1, in) {
+				return true
 			}
-			if in {
-				tokens, in = tokens+1, false
-			}
-		case c == 0 || c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ':
-			if in {
-				tokens, in = tokens+1, false
-			}
-		default:
-			in = true
+		}
+	case reflect.Struct:
+		if v.Type() == objptrType {
+			return in[v.FieldByName("id").Uint()]
+		}
+		if h := v.FieldByName("hdr"); h.IsValid() {
+			return refsInto(h, depth+1, in)
 		}
 	}
-	return pos
+	return false
 }
 
 // ref — a library reference (objptr) as a comparable key.
