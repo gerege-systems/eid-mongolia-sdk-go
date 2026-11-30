@@ -43,6 +43,8 @@ func TestCheckStructureObjStmIDs(t *testing.T) {
 	}{
 		{"consistent", 2, "3 0 5 5 ", both, false},
 		{"non-integer id (reads as 0) not referenced", 2, "[ 0 5 5 ", map[int]int{5: 1}, false},
+		{"string, hex string and name tokens read as 0", 3, "(a) <0A> /N 0 5 5 ", map[int]int{5: 2}, false},
+		{"malformed hex string ends the header", 2, "<0G> 0 5 5 ", map[int]int{5: 1}, true},
 		{"/N 1: only the first pair is read", 1, "3 0 3 5 ", map[int]int{3: 0}, false},
 		{"duplicate id", 2, "3 0 3 5 ", map[int]int{3: 1}, true},
 		{"duplicate id after the member", 3, "3 0 5 5 3 0 ", both, true},
