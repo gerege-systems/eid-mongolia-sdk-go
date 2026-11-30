@@ -23,8 +23,9 @@ import (
 //
 // The header is read like the library (`id, _ := readToken().(int64)` per pair, at most /N pairs, ending at the end
 // of the data; a non-integer token is 0; a token its lexer panics on ends the header — headerLex). A container the library
-// cannot read fails every lookup in every reader and is left to them. xref fields are read with reflect, as in
-// checkObjStmGraph (missing field → fail-closed).
+// cannot read (not a /Type /ObjStm stream, undecodable) fails every lookup in every reader and is skipped. Containers
+// are checked in the order of their first member's object number. xref fields are read with reflect, as in
+// checkObjStmGraph (missing field → fail-closed). The native SDKs' Structure.checkObjStmIDs is identical.
 func checkObjStmIDs(doc []byte) (err error) {
 	defer func() {
 		if recover() != nil {
@@ -60,7 +61,7 @@ func checkObjStmIDs(doc []byte) (err error) {
 		if int(c.id) >= xr.Len() || refOf(xr.Index(int(c.id)).FieldByName("ptr")) != c {
 			continue
 		}
-		ids, ok, err := objStmHeaderIDs(resolveEntry(r, int(c.id)))
+		ids, ok, err := objStmHeaderIDs(r, int(c.id))
 		if err != nil {
 			return err
 		}
@@ -76,15 +77,21 @@ func checkObjStmIDs(doc []byte) (err error) {
 	return nil
 }
 
-// objStmHeaderIDs — the ids of the header pairs of object stream v as the library reads them (non-integer → 0);
-// ok = false when v is not a readable /Type /ObjStm stream.
-func objStmHeaderIDs(v pdf.Value) (ids []int64, ok bool, err error) {
+// objStmHeaderIDs — the ids of the header pairs of object stream c as the library reads them (non-integer → 0);
+// ok = false when c is not a readable /Type /ObjStm stream (the library panics or the data cannot be decoded).
+func objStmHeaderIDs(r *pdf.Reader, c int) (ids []int64, ok bool, err error) {
+	defer func() {
+		if recover() != nil {
+			ids, ok, err = nil, false, nil
+		}
+	}()
+	v := resolveEntry(r, c)
 	if v.Kind() != pdf.Stream || v.Key("Type").Name() != "ObjStm" {
 		return nil, false, nil
 	}
 	n := v.Key("N").Int64()
 	data, rerr := io.ReadAll(io.LimitReader(v.Reader(), maxObjStmBytes+1))
-	if rerr != nil && len(data) == 0 || len(data) > maxObjStmBytes {
+	if rerr != nil || len(data) > maxObjStmBytes {
 		return nil, false, nil
 	}
 	h := &headerLex{b: data}
