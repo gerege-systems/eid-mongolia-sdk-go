@@ -145,6 +145,11 @@ var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 
 // Prepare — PDF-д гарын үсгийн revision (placeholder) бичиж, иргэний зурах DTBS-ийг буцаана. PDF сүлжээ рүү гарахгүй.
 func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
+	return prepare(doc, o, pdfwork.NewBudget())
+}
+
+// prepare — Prepare charging every PDF read to budget (tests read it back).
+func prepare(doc []byte, o PrepareOptions, budget *pdfwork.Budget) (*Prepared, error) {
 	if len(doc) > MaxInputBytes {
 		return nil, newErr(CodePDFTooLarge, "PDF 9.75 MB-аас их байна", nil)
 	}
@@ -189,7 +194,6 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 	inHex := hex.EncodeToString(inSum[:])
 	// One work budget for every PDF read of this Prepare (pdfwork): the pades-level passes share one reader and cache
 	// over doc (pd); the core calls share the budget (op).
-	budget := pdfwork.NewBudget()
 	pd, op := newPDFDoc(doc, budget), core.Op{Budget: budget}
 	newDoc, revIndex, seals, err := precheck(pd, append(eidcrypto.Issuers(), chain[0]))
 	if err != nil {

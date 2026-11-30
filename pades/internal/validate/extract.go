@@ -135,6 +135,11 @@ func Extract(doc []byte) ([]RawSignature, error) { return extractWith(doc, profi
 // extractWith — Extract-ийн бие. p нь revision-ийн ангилагчийн горим: prod-д ҮРГЭЛЖ profileOwnSigner
 // (Extract); profileBroad-ийг зөвхөн тест дуудна.
 func extractWith(doc []byte, p profile) (sigs []RawSignature, err error) {
+	return extractWithBudget(doc, p, pdfwork.NewBudget())
+}
+
+// extractWithBudget — extractWith charging the library's reads to b (tests read it back).
+func extractWithBudget(doc []byte, p profile, b *pdfwork.Budget) (sigs []RawSignature, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			sigs, err = nil, ErrNotPDF
@@ -147,7 +152,7 @@ func extractWith(doc []byte, p profile) (sigs []RawSignature, err error) {
 	if err := CheckStructure(doc); err != nil {
 		return nil, err
 	}
-	rdr, err := pdfwork.Open(doc, pdfwork.NewBudget()) // every read charged: Key on references re-parses (pdfwork)
+	rdr, err := pdfwork.Open(doc, b) // every read charged: Key on references re-parses (pdfwork)
 	if err != nil {
 		// digitorus нь AES-256 / хэрэглэгчийн нууц үгтэй баримтыг нээхгүй — trailer/xref stream-ийн /Encrypt түлхүүрээр.
 		if encryptRef.Match(doc) {

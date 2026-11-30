@@ -278,3 +278,13 @@ func isIntegerToken(s string) bool {
 	}
 	return true
 }
+
+// graphRecovered — checkObjStmGraph's recover: a library panic is left to the caller (nil; it fails the document
+// itself), the work limit of its reader (pdfwork: each container re-reads its /Extends chain — 100 000 tiny streams
+// extending one stream with a 5 MB dictionary were ~500 GB of lexing) is ErrStructure.
+func graphRecovered(r any) error {
+	if _, ok := r.(*pdfwork.LimitError); ok {
+		return ErrStructure
+	}
+	return nil
+}

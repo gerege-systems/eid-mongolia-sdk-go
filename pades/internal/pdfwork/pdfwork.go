@@ -12,6 +12,7 @@
 package pdfwork
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -24,24 +25,22 @@ import (
 // Default limits per SDK operation (one Budget shared by every reader of that operation).
 //
 // MaxPlain — bytes the library reads from the documents plus each object-stream lookup's header (the pairs it may
-// lex). Once a reader is open, every read is cut to readQuantum bytes (a short read the library's buffer and stream
+// lex: up to the end of /N pairs or /First, whichever is later). Once a reader is open, every read is cut to readQuantum bytes (a short read the library's buffer and stream
 // readers handle), so what is charged follows what the lexer consumes: an object costs its size rounded up to 64
 // bytes, however the file is laid out. A legitimate operation reads each object about once (the passes over all
 // objects share one cache).
 //
 // MaxStm — decoded object-stream bytes: each member lookup is charged its container's whole decoded length (the
-// library inflates up to the member). One pass over every member is bounded by validate.CheckStructure's object-stream
-// work (Σ header pairs × decoded length); the page walk adds pages × decoded length.
+// library inflates up to the member, with no index or cache of its own — a pass over every member is O(decoded bytes ×
+// members per stream), and nothing exported lets a caller serve members from a decoded copy). One pass over every
+// member is what validate.CheckStructure bounds (Σ header pairs × decoded length ≤ 2^30); Prepare adds a page walk or
+// two (pages × decoded length). MaxStm = 2 GiB keeps every document CheckStructure accepts within one operation's
+// budget for a pass plus walks over a minority of pages.
 //
-// Measured on the CI runner (TestWorkMeasureContract, 2026-12-01): 1-byte tokens re-lexed to MaxPlain take 2.3 s, a
-// member of a 32 MiB-decoded stream looked up to MaxStm 1.8 s, a 300 000-pair header scanned to MaxPlain 0.5 s — a
-// hostile input at both limits costs ~4 s. Legitimate large inputs use at most 13 % of MaxPlain and 7 % of MaxStm (a
-// 9 MB classic document with 9 000 pages read whole: 4.9 MB; a 1 500-page tagged document in object streams: 8.6 MB /
-// 36 MB; a page with 5 000 text runs over fonts in a 1 MiB object stream: 0.2 MB / 23 MB). An input whose one pass
-// over every object-stream member costs more than MaxStm (CheckStructure allows up to 2^30) is refused.
+// Measured on the CI runner by TestWorkMeasureContract (numbers in the PR / changelog).
 const (
-	MaxPlain = 64 << 20
-	MaxStm   = 512 << 20
+	MaxPlain = 128 << 20
+	MaxStm   = 2 << 30
 )
 
 // Budget — the work one SDK operation may do; shared by all its readers. Plain and Stm are what was charged.
@@ -191,11 +190,45 @@ func (w *reader) measure(id int) (s stmInfo) {
 	xs := w.rdr.Xref()
 	p := xs[id].Ptr()
 	v := w.rdr.Resolve(p, p)
-	n, _ := io.Copy(io.Discard, io.LimitReader(v.Reader(), w.b.StmMax-w.b.Stm+1))
+	rd := bufio.NewReader(io.LimitReader(v.Reader(), w.b.StmMax-w.b.Stm+1))
+	pairs := pairsEnd(rd, v.Key("N").Int64())
+	rest, _ := io.Copy(io.Discard, rd)
+	n := pairs + rest
 	w.b.stm(n)
 	s.size = n
-	s.header = min(max(v.Key("First").Int64(), 0), n)
+	s.header = min(max(v.Key("First").Int64(), pairs), n)
 	return s
+}
+
+// pairsEnd — bytes read from rd up to the end of the n-th header pair (2n whitespace-separated tokens, %-comments
+// skipped; delimiters count as token bytes — an upper bound of what the library lexes for a lookup).
+func pairsEnd(rd *bufio.Reader, n int64) (pos int64) {
+	tokens, in := int64(0), false
+	for tokens < 2*n {
+		c, err := rd.ReadByte()
+		if err != nil {
+			return pos
+		}
+		pos++
+		switch {
+		case c == '%':
+			for c != '\n' && c != '\r' && err == nil {
+				if c, err = rd.ReadByte(); err == nil {
+					pos++
+				}
+			}
+			if in {
+				tokens, in = tokens+1, false
+			}
+		case c == 0 || c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ':
+			if in {
+				tokens, in = tokens+1, false
+			}
+		default:
+			in = true
+		}
+	}
+	return pos
 }
 
 // ref — a library reference (objptr) as a comparable key.
