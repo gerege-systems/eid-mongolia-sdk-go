@@ -39,6 +39,7 @@ var errUnscannable = errors.New("pades: page content not scannable")
 func Occupancy(page pdf.Value, box [4]int) (out [][4]int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowLimit(r)
 			out, err = nil, fmt.Errorf("%w: %v", errUnscannable, r)
 		}
 	}()

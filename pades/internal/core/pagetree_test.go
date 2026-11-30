@@ -25,7 +25,7 @@ func chainPDF(levels int, leaf string) []byte {
 	return pageTreePDF(append(objs, leaf)...)
 }
 
-// within — fails the test when f has not returned within a minute (the unbounded walk never does).
+// within — fails the test when f has not returned within 5 minutes (the unbounded walk never does).
 func within(t *testing.T, name string, f func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -35,7 +35,7 @@ func within(t *testing.T, name string, f func()) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Minute):
+	case <-time.After(5 * time.Minute):
 		t.Fatalf("%s: /Pages walk did not return", name)
 	}
 }
@@ -140,13 +140,13 @@ func TestPageTreeBalanced(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range []int{1, 100, 101, 1234, mid * per} {
-		p, ok, err := nthPage(inc.root().Key("Pages"), k)
+		p, ok, err := nthPage(inc.cache, inc.root().Key("Pages"), k)
 		ptr := p.GetPtr()
 		if err != nil || !ok || ptr.GetID() != uint32(2+mid+k) {
 			t.Errorf("nthPage %d: ok %v err %v", k, ok, err)
 		}
 	}
-	if _, ok, err := nthPage(inc.root().Key("Pages"), mid*per+1); ok || err != nil {
+	if _, ok, err := nthPage(inc.cache, inc.root().Key("Pages"), mid*per+1); ok || err != nil {
 		t.Errorf("nthPage past the end: ok %v err %v", ok, err)
 	}
 }

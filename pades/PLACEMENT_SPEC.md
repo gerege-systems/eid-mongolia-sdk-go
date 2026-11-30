@@ -37,8 +37,9 @@ the first free spot in a fixed order. When the preferred rect is free, the outpu
 `appearance.page` 1…N is used as given (even when it is a verify page). `page` 0 or absent selects **the last page of the
 input that is not an eID verify page** — the verify pages added by earlier revisions are skipped exactly like the
 verify page this Prepare adds is not counted. Pages are taken in `/Pages` tree order (APPEARANCE_SPEC §1: `/Kids`
-order, depth ≤ 32, at most 65 537 pages, at most 2^18 nodes entered — more → `PDF_INVALID`); scan from the last
-page backwards and pick the first page that is not a verify page; when every page is a verify page, the last page.
+order, depth ≤ 32, at most 65 537 pages, at most 1 + 33 × 65 537 nodes entered — more → `PDF_INVALID`); scan from
+the last page backwards and pick the first page that is not a verify page; when every page is a verify page, the last
+page. The scan reads at most 131 072 (2^17) `/Annots` elements over all pages; one more → `PDF_INVALID`.
 
 **Verify page** (structural, no text recognition): a page whose `/Annots` (an array; its first 10 000 elements) contains
 a dictionary with `/Subtype /Link` and `/A` a dictionary with `/S /URI` and `/URI` a string **byte-equal** to

@@ -42,28 +42,37 @@ type incremental struct {
 	nextID  uint32
 	entries []xrefEntry
 	stream  bool // base-ийн сүүлийн xref нь stream
+	work    *workReader
+	cache   *objCache
 }
 
 // openIncremental — base-ийг задалж бичигч бэлдэнэ. digitorus/pdf хорлонтой оролтод panic хийдэг тул
 // recover. AppendPage нь хэрэглэгчийн гарын үсэггүй оролтыг шууд өгнө (HasSignatureObjects-ийн адил задлагч);
 // бусад дуудагч манай гаралт эсвэл нийтийн шалгагчаар (тусгаарлагдсан задлагч) шалгагдсан баримтыг өгнө.
 func openIncremental(base []byte) (inc *incremental, err error) {
+	return openIncrementalLimit(base, maxWork)
+}
+
+// openIncrementalLimit — openIncremental with the operation's work limit (work.go; tests set it).
+func openIncrementalLimit(base []byte, limit int64) (inc *incremental, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			inc, err = nil, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	rdr, err := pdf.NewReader(bytes.NewReader(base), int64(len(base)))
+	work := newWorkReader(base, limit)
+	rdr, err := pdf.NewReader(work, int64(len(base)))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPDF, err)
 	}
+	work.attach(rdr)
 	if !rdr.Trailer().Key("Encrypt").IsNull() {
 		return nil, fmt.Errorf("%w: шифрлэгдсэн PDF", ErrPDF)
 	}
 	if rdr.Trailer().Key("Root").Kind() != pdf.Dict {
 		return nil, fmt.Errorf("%w: Catalog алга", ErrPDF)
 	}
-	inc = &incremental{rdr: rdr, base: base}
+	inc = &incremental{rdr: rdr, base: base, work: work, cache: newObjCache(rdr)}
 	switch rdr.XrefInformation.Type {
 	case "table":
 	case "stream":

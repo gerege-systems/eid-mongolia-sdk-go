@@ -151,7 +151,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		// Үл харагдах (digitorus createVisualSignature, invisible): эхний хуудас.
 		var fld bytes.Buffer
 		fld.WriteString("<<\n  /Type /Annot\n  /Subtype /Widget\n  /Rect [0 0 0 0]\n")
-		if page, hasPage, err = firstPage(root.Key("Pages")); err != nil {
+		if page, hasPage, err = firstPage(inc.cache, root.Key("Pages")); err != nil {
 			return nil, err
 		}
 		if hasPage {
@@ -164,13 +164,13 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		if sigName(signerName) == "" || strings.TrimSpace(signerName) != vis.Name {
 			return nil, fmt.Errorf("%w: /Name бичигдэхгүй нэр", ErrAppearance)
 		}
-		if page, hasPage, err = nthPage(root.Key("Pages"), vis.Page); err != nil {
+		if page, hasPage, err = nthPage(inc.cache, root.Key("Pages"), vis.Page); err != nil {
 			return nil, err
 		}
 		if !hasPage {
 			return nil, fmt.Errorf("%w: хуудас %d алга", ErrAppearance, vis.Page)
 		}
-		box, rot, err := pageGeometry(page)
+		box, rot, err := pageGeometry(inc.cache, page)
 		if err != nil {
 			return nil, err
 		}
@@ -219,7 +219,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		}
 		if tm := vis.Tamper; tm != nil && tm.AnnotsPage != 0 {
 			if hasPage = tm.AnnotsPage > 0; hasPage {
-				if page, _, err = nthPage(root.Key("Pages"), tm.AnnotsPage); err != nil {
+				if page, _, err = nthPage(inc.cache, root.Key("Pages"), tm.AnnotsPage); err != nil {
 					return nil, err
 				}
 			}
@@ -423,8 +423,8 @@ func SignerDisplayName(cert *x509.Certificate) string {
 }
 
 // firstPage — /Pages модноос эхний /Page (digitorus findFirstPage; гүн ба зангилааны тоог walkPages хязгаарлана).
-func firstPage(v pdf.Value) (pdf.Value, bool, error) {
-	return nthPage(v, 1)
+func firstPage(c *objCache, v pdf.Value) (pdf.Value, bool, error) {
+	return nthPage(c, v, 1)
 }
 
 // pdfDate — "(D:YYYYMMDDHHmmSS+HH'mm')" (digitorus pdfDateTime; validator ownDate).

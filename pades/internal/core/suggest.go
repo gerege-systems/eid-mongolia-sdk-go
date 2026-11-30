@@ -34,18 +34,20 @@ func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bo
 	if err != nil {
 		return Suggestion{}, err
 	}
-	pages, err := pageList(inc.root().Key("Pages"))
+	return suggestVisible(inc, verifyURI, page, x, y, w, h, exact)
+}
+
+func suggestVisible(inc *incremental, verifyURI string, page, x, y, w, h int, exact bool) (s Suggestion, err error) {
+	c := inc.cache
+	pages, err := pageList(c, c.key(inc.root(), "Pages"))
 	if err != nil {
 		return Suggestion{}, err
 	}
 	n := len(pages)
 	if page == 0 {
 		page = n
-		for i := n - 1; verifyURI != "" && i >= 0; i-- {
-			if !isVerifyPage(pages[i], verifyURI) {
-				page = i + 1
-				break
-			}
+		if verifyURI != "" {
+			page = lastContentPage(c, pages, verifyURI)
 		}
 	}
 	if page < 1 || page > n {
@@ -54,7 +56,7 @@ func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bo
 	s.Page = page
 	s.Pages = make([]PageSize, n)
 	for i, p := range pages {
-		if box, rot, err := pageGeometry(p); err == nil {
+		if box, rot, err := pageGeometry(c, p); err == nil {
 			vw, vh := box[2]-box[0], box[3]-box[1]
 			if rot == 90 || rot == 270 {
 				vw, vh = vh, vw
@@ -62,7 +64,7 @@ func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bo
 			s.Pages[i] = PageSize{W: vw, H: vh, OK: true}
 		}
 	}
-	box, rot, err := pageGeometry(pages[page-1])
+	box, rot, err := pageGeometry(c, pages[page-1])
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -74,27 +76,29 @@ func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bo
 }
 
 // pageList — the /Page objects in /Pages tree order (depth ≤ 32, at most 65 537 — as PageCount / DefaultStampPage).
-func pageList(root pdf.Value) ([]pdf.Value, error) {
+func pageList(c *objCache, root pdf.Value) ([]pdf.Value, error) {
 	var pages []pdf.Value
-	err := walkPages(root, func(v pdf.Value) bool {
+	err := walkPages(c, root, func(v pdf.Value) bool {
 		pages = append(pages, v)
 		return len(pages) <= 1<<16
 	})
 	return pages, err
 }
 
-// maxPageTreeNodes — the most /Pages tree nodes one walk enters (APPEARANCE_SPEC §1). The depth limit alone does not
-// bound the walk: a node listed as its own kid (`/Kids [1 0 R 1 0 R]`), a cycle between two nodes, or a subtree listed
-// many times makes up to 2^32 nodes out of a few objects. 2^18 = 4 × the page limit: a tree whose nodes have two or more
-// kids has fewer than 2 × 65 537 nodes up to the page limit, where the walk stops.
-const maxPageTreeNodes = 1 << 18
+// maxPageTreeNodes — the most /Pages tree nodes one walk enters (APPEARANCE_SPEC §1): 1 + 33 × 65 537 = 2 162 722.
+// The depth limit alone does not bound the walk: a node listed as its own kid (`/Kids [1 0 R 1 0 R]`), a cycle
+// between two nodes, or a subtree listed many times makes up to 2^32 nodes out of a few objects. The walk stops at the
+// page limit (65 537 pages) and a page is at depth ≤ 32, so a tree in which every node leads to a page enters at most
+// 65 537 pages + 32 ancestors each ≤ 33 × 65 537 nodes — whatever the fan-out (single-kid /Pages wrappers are legal).
+const maxPageTreeNodes = 1 + 33*(1<<16+1)
 
 // walkPages — calls page for every /Type /Page node of the /Pages tree in /Kids order, depth ≤ 32 (root = 0); page
 // returns false to end the walk. Nodes are not deduplicated: an object listed twice is entered twice (the same /Page
 // listed twice is two pages, as before). Every entered node — the root and each /Kids element, whatever its type,
 // including those past the depth limit — counts; entering the node after the maxPageTreeNodes-th → ErrPDF. Every tree
 // within the budget gives the same pages as the unbounded walk.
-func walkPages(root pdf.Value, page func(pdf.Value) bool) error {
+// Nodes are read through the operation's objCache (each object parsed once).
+func walkPages(c *objCache, root pdf.Value, page func(pdf.Value) bool) error {
 	visits := 0
 	done := false
 	var walk func(v pdf.Value, depth int) error
@@ -106,13 +110,13 @@ func walkPages(root pdf.Value, page func(pdf.Value) bool) error {
 		if depth > maxSerializeDepth {
 			return nil
 		}
-		switch v.Key("Type").Name() {
+		switch c.key(v, "Type").Name() {
 		case "Page":
 			done = !page(v)
 		case "Pages":
-			kids := v.Key("Kids")
+			kids := c.key(v, "Kids")
 			for i := 0; i < kids.Len() && !done; i++ {
-				if err := walk(kids.Index(i), depth+1); err != nil {
+				if err := walk(c.index(kids, i), depth+1); err != nil {
 					return err
 				}
 			}
