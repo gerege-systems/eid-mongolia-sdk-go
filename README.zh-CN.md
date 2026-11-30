@@ -1019,6 +1019,12 @@ for _, s := range rep.Signatures {
  （5 分钟容差），nextUpdate 未过期，且 thisUpdate ≤ 24 小时前，或 thisUpdate…nextUpdate 覆盖检查时间
  （检查时间 = 受信任时间戳的时间，否则为 `Time`/当前时间）。否则不予采信 → `revocation_unavailable`。
   由颁发者签名的“revoked”证据（OCSP 或 CRL，在线或 DSS）始终压过“good”。
+- CRL 范围、OCSP responder、TSA（validate 语料 v16）：CRL 必须覆盖该证书（RFC 5280 §6.3.3）——颁发者具有
+  `cRLSign`；Issuing Distribution Point 的 `onlyContainsUserCerts`/`onlyContainsCACerts` 与证书类型相符，distributionPoint
+  名称与证书的 CDP 相符；indirect CRL、未知的 critical 扩展（CRL 或条目）→ 不予采信；delta CRL 与 `onlySomeReasons` →
+  仅作为“revoked”证据，绝不作为“good”。OCSP 响应由颁发者本身或其 delegated responder 签名：由该 CA 签发，具有
+  `id-kp-OCSPSigning`、`id-pkix-ocsp-nocheck`，且在响应的 producedAt 时有效。时间戳的 TSA 证书按相同来源（在线 → DSS）检查：
+  已吊销（任何时间）→ 不信任该时间戳（`timestamp_invalid`）；无法确定 → `revocation_unavailable`。
 - **不受信任的 PDF。** `Prepare`/`ValidatePDF`/`Verify`/`Complete` 在解析之前会检查数组/字典的嵌套
  （`> 256` → 在 `Prepare`/`ValidatePDF`/`Verify` 中为 `PDF_INVALID`，在 `Complete` 中为 `STATE_INVALID`；两者均可用
   `errors.Is(err, pades.ErrPDFStructure)` 判断）（v0.7.2；此前，一份约 2 MB 的 `[[[…` 文档
@@ -1027,7 +1033,7 @@ for _, s := range rep.Signatures {
   进程/容器（带 CPU/内存限制）中解析。
 - **加固限制（validate 语料 v14）。** 解析之前：xref 段 ≤ 128（trailer + xref stream），xref stream 的 `/W` 每项 0…8 字节且总和大于 0，
   `/Index` 的 start + count ≤ 2^21，所有 xref stream 的行数合计 ≤ 2^21，xref/object stream 仅允许单个过滤器，解压后的
-  xref + object stream 合计 ≤ 32 MiB，object stream 成员查找工作量（头部对数 × 解压长度之和）≤ 1 GiB → 否则 `PDF_INVALID`。
+  xref + object stream 合计 ≤ 32 MiB，object stream 成员查找工作量（头部对数 × 解压长度之和）≤ 200 × 32 MiB 且 Σ 对数² ≤ 2^26（语料 v16；每个 object stream ≤ 200 个成员的文档最多可容纳 335k 个成员）→ 否则 `PDF_INVALID`。
   每个签名：CMS（以及时间戳令牌）中 ≤ 32 个证书，RSA 模数 ≤ 8192 位，指数 ≤ 2^32−1，证书/TSTInfo 序列号 ≤ 160 位 → 否则
   `malformed_signature`（时间戳 → `timestamp_invalid`）。DSS：每个数组 ≤ 64 项，每项 ≤ 1 MiB，解码合计 ≤ 8 MiB，同一数组中
   重复引用的 stream 只读一次；每个 OCSP/CRL 在一次验证中只解析和验证一次。SignerInfo 的 SHA-1/MD5 签名算法（如

@@ -1020,6 +1020,13 @@ for _, s := range rep.Signatures {
   (5 min tolerance), nextUpdate not passed, and either thisUpdate ≤ 24 hours ago or thisUpdate…nextUpdate covers the check time
   (check time = the trusted timestamp's time, otherwise `Time`/now). Otherwise it is not counted → `revocation_unavailable`.
   An issuer-signed "revoked" evidence (OCSP or CRL, online or DSS) always overrides a "good".
+- CRL scope, OCSP responder, TSA (validate corpus v16): a CRL must cover the certificate (RFC 5280 §6.3.3) — the issuer
+  has `cRLSign`; Issuing Distribution Point `onlyContainsUserCerts`/`onlyContainsCACerts` match the certificate type and
+  a distributionPoint name matches the certificate's CDP; indirect CRLs and unknown critical (CRL or entry) extensions →
+  not counted; delta CRLs and `onlySomeReasons` → "revoked" evidence only, never "good". An OCSP response is signed by the
+  issuer itself or by its delegated responder: issued by that CA, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`, valid at
+  the response's producedAt. The timestamp's TSA certificate is checked from the same sources (online → DSS): revoked (at
+  any time) → the timestamp is not trusted (`timestamp_invalid`); undetermined → `revocation_unavailable`.
 - **Untrusted PDF.** `Prepare`/`ValidatePDF`/`Verify`/`Complete` check array/dictionary nesting before parsing
   (`> 256` → `PDF_INVALID` in `Prepare`/`ValidatePDF`/`Verify`, `STATE_INVALID` in `Complete`; in both,
   `errors.Is(err, pades.ErrPDFStructure)`) (v0.7.2; previously a ~2 MB `[[[…` document
@@ -1029,7 +1036,8 @@ for _, s := range rep.Signatures {
 - **Hardening limits (validate corpus v14).** Before parsing: at most 128 xref sections (trailers + xref streams), every
   xref stream row width `/W` 0…8 bytes each and > 0 in total, `/Index` start + count ≤ 2^21 and ≤ 2^21 rows over all xref
   streams, xref/object streams with a single filter, decompressed xref + object streams ≤ 32 MiB together, object-stream
-  member lookups (header pairs × decompressed length, summed) ≤ 1 GiB → otherwise `PDF_INVALID`. Per signature: ≤ 32
+  member lookups (header pairs × decompressed length, summed) ≤ 200 × 32 MiB and Σ pairs² ≤ 2^26 (corpus v16; documents
+  whose object streams hold ≤ 200 members each fit up to 335k members) → otherwise `PDF_INVALID`. Per signature: ≤ 32
   certificates in the CMS (and in the timestamp token), RSA modulus ≤ 8192 bits, exponent ≤ 2^32−1, certificate/TSTInfo
   serial ≤ 160 bits → otherwise `malformed_signature` (the timestamp → `timestamp_invalid`). DSS: ≤ 64 items per array,
   ≤ 1 MiB each, ≤ 8 MiB decoded in total, a stream referenced twice in one array is read once; each OCSP/CRL is parsed and

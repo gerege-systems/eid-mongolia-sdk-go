@@ -1021,6 +1021,13 @@ for _, s := range rep.Signatures {
   (5 мин хүлцэл), nextUpdate өнгөрөөгүй, thisUpdate ≤ 24 цагийн өмнө эсвэл thisUpdate…nextUpdate нь шалгах цагийг хамарна
   (шалгах цаг = итгэмжлэгдсэн цагийн тэмдгийн цаг, эс бөгөөс `Time`/одоо). Эс бөгөөс тооцохгүй → `revocation_unavailable`.
   Олгогчийн гарын үсэгтэй «revoked» нотолгоо (OCSP эсвэл CRL, онлайн эсвэл DSS) нь «good»-ийг үргэлж давна.
+- CRL-ийн хүрээ, OCSP responder, TSA (validate корпус v16): CRL нь гэрчилгээг хамрах ёстой (RFC 5280 §6.3.3) — олгогч
+  `cRLSign`-тэй; Issuing Distribution Point-ийн `onlyContainsUserCerts`/`onlyContainsCACerts` гэрчилгээний төрөлтэй,
+  distributionPoint нэр гэрчилгээний CDP-тэй таарна; indirect CRL, үл мэдэх critical өргөтгөл (CRL эсвэл мөрийн) → тооцохгүй;
+  delta CRL ба `onlySomeReasons` → зөвхөн «revoked» нотолгоо, «good» биш. OCSP-г олгогч өөрөө эсвэл түүний delegated
+  responder зурна: олгогчийн гаргасан, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`-тэй, хариуны producedAt-д хүчинтэй.
+  Цагийн тэмдгийн TSA-ийн гэрчилгээг ижил эх сурвалжаар (онлайн → DSS) шалгана: цуцлагдсан (ямар ч цагт) → цагийн тэмдэгт
+  итгэхгүй (`timestamp_invalid`), тогтоогдоогүй → `revocation_unavailable`.
 - **Итгэлгүй PDF.** `Prepare`/`ValidatePDF`/`Verify`/`Complete` задлахын өмнө массив/толийн давхарлалтыг
   (`> 256` → `Prepare`/`ValidatePDF`/`Verify`-д `PDF_INVALID`, `Complete`-д `STATE_INVALID`; аль алинд
   `errors.Is(err, pades.ErrPDFStructure)`) шалгадаг (v0.7.2; өмнө нь ~2 MB `[[[…` баримт
@@ -1030,7 +1037,8 @@ for _, s := range rep.Signatures {
 - **Хатууруулалтын хязгаар (validate корпус v14).** Задлахын өмнө: xref хэсэг ≤ 128 (trailer + xref stream), xref stream-ийн
   `/W` элемент бүр 0…8 байт, нийлбэр > 0, `/Index`-ийн start + count ≤ 2^21, бүх xref stream-ийн мөр ≤ 2^21, xref/object
   stream ганц шүүлтүүртэй, задалсан xref + object stream нийт ≤ 32 MiB, object stream-ийн гишүүн хайлтын ажил (толгойн хос ×
-  задалсан урт, нийлбэр) ≤ 1 GiB → эс бөгөөс `PDF_INVALID`. Гарын үсэг бүрд: CMS-д (ба цагийн тэмдгийн токенд) ≤ 32
+  задалсан урт, нийлбэр) ≤ 200 × 32 MiB ба Σ хос² ≤ 2^26 (корпус v16; ObjStm бүр ≤ 200 гишүүнтэй баримт 335k гишүүн хүртэл
+  багтана) → эс бөгөөс `PDF_INVALID`. Гарын үсэг бүрд: CMS-д (ба цагийн тэмдгийн токенд) ≤ 32
   гэрчилгээ, RSA модуль ≤ 8192 бит, илтгэгч ≤ 2^32−1, гэрчилгээ/TSTInfo-ийн serial ≤ 160 бит → эс бөгөөс
   `malformed_signature` (цагийн тэмдэг → `timestamp_invalid`). DSS: массив бүрд ≤ 64 мөр, тус бүр ≤ 1 MiB, нийт тайлсан
   ≤ 8 MiB, нэг массивт хоёр удаа заасан stream-ийг нэг удаа; OCSP/CRL бүрийг нэг шалгалтад нэг удаа задалж шалгана.

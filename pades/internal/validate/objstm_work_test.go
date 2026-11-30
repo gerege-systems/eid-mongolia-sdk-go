@@ -5,7 +5,6 @@ import (
 	"compress/zlib"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,39 +84,39 @@ func inflateHeavy(n, size int) ([]byte, int, int64) {
 }
 
 func TestObjStmWorkBoundary(t *testing.T) {
-	// Ганц толгой: ажил (n × өгөгдлийн урт) ≤ хил байх хамгийн их n — уртыг үүсгэлгүй нэмж тооцно.
-	n, l := 0, 0
-	for {
-		add := len(strconv.Itoa(n+2)) + len(strconv.Itoa(2*n)) + 2 + 2
-		if int64(n+1)*int64(l+add) > maxObjStmWork {
-			break
-		}
-		n, l = n+1, l+add
-	}
+	// Токенчлол (maxObjStmPairReads = 2^26): ганц ObjStm-д 8192 гишүүн — хил дээр; 8193 — татгалзана.
+	const n = 8192 // n² = maxObjStmPairReads
 	at, first, w := headerHeavy(n)
-	over, overFirst, wo := headerHeavy(n + 1)
-	if w > maxObjStmWork || wo <= maxObjStmWork {
-		t.Fatalf("n=%d: %d / %d", n, w, wo)
+	over, overFirst, _ := headerHeavy(n + 1)
+	if w > maxObjStmWork {
+		t.Fatalf("header-heavy ажил %d > maxObjStmWork", w)
 	}
 	if err := CheckStructure(objStmPDF(over, overFirst, n+1, 0)); !errors.Is(err, ErrStructure) {
-		t.Fatalf("хилээс дээш (n=%d): %v", n+1, err)
+		t.Fatalf("хос² хилээс дээш (n=%d): %v", n+1, err)
 	}
 	doc := objStmPDF(at, first, n, 0)
 	if err := CheckStructure(doc); err != nil {
-		t.Fatalf("хил дээр (n=%d): %v", n, err)
+		t.Fatalf("хос² хил дээр (n=%d): %v", n, err)
 	}
-	// 200 гишүүн × ~32 MiB (inflate давамгай): 16×len(doc) төсөвт 2.1 MiB тайлбар.
-	data, ifirst, iw := inflateHeavy(maxObjStmMembers, maxObjStmBytes-64<<10)
-	if iw > maxObjStmWork {
-		t.Fatalf("inflate хэлбэр %d > хил", iw)
+	// Задлалт (maxObjStmWork = 200 × 32 MiB): 200 гишүүн × ~32 MiB — хил дээр; 201 гишүүн — татгалзана. 16×len(doc)
+	// уншилтын төсөвт 2.1 MiB тайлбар.
+	size := maxObjStmBytes - 64<<10
+	data, ifirst, iw := inflateHeavy(maxObjStmMembers, size)
+	odata, ofirst, ow := inflateHeavy(maxObjStmMembers+1, size)
+	if iw > maxObjStmWork || ow <= maxObjStmWork {
+		t.Fatalf("inflate хэлбэр %d / %d", iw, ow)
+	}
+	if err := CheckStructure(objStmPDF(odata, ofirst, maxObjStmMembers+1, 2100<<10)); !errors.Is(err, ErrStructure) {
+		t.Fatalf("задлалтын хилээс дээш: %v", err)
 	}
 	idoc := objStmPDF(data, ifirst, maxObjStmMembers, 2100<<10)
 	if err := CheckStructure(idoc); err != nil {
-		t.Fatalf("inflate хэлбэр: %v", err)
+		t.Fatalf("задлалтын хил дээр: %v", err)
 	}
 	if raceEnabled {
 		t.Skip("-race: уншигчийн бодит хугацааг хэмжихгүй (CheckStructure-ийн хил шалгагдсан)")
 	}
+	// Хил дээрх хамгийн хүнд хоёр хэлбэрийн уншигчийн бодит хугацаа (CI, 2026-12-01: ~8 с, ~3 с).
 	for _, c := range []struct {
 		name string
 		doc  []byte
@@ -129,8 +128,8 @@ func TestObjStmWorkBoundary(t *testing.T) {
 		if !errors.Is(err, ErrNoSignature) {
 			t.Errorf("%s: %v", c.name, err)
 		}
-		if d > 2*time.Minute {
-			t.Errorf("%s: %v > 2m", c.name, d)
+		if d > time.Minute {
+			t.Errorf("%s: %v > 1m", c.name, d)
 		}
 	}
 }

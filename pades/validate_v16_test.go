@@ -35,7 +35,7 @@ import (
 //  1. CRL-ийн хүрээ (validate.CRLScopeOf): иргэний OCSP ба 04-ийн CRL хасагдаж, доорх 04 CRL нэмэгдсэн.
 //  2. DSS-ийн OCSP-ийн delegated responder (validate.OCSPResponderOK): иргэний OCSP-г 04-ийн responder зурсан, 04 CRL-гүй.
 //  3. TSA-ийн гэрчилгээний цуцлалт: TSA-ийн OCSP ба 04 CRL-ийг сольсон/хассан.
-//  4. ObjStm-ийн ажлын хил (200 × 32 MiB): 200-аар хэсэглэсэн том tagged баримт (хуучин 1 GiB-д татгалзагддаг байсан), хилээс
+//  4. ObjStm-ийн ажлын хил (Σ хос × урт ≤ 200 × 32 MiB, Σ хос² ≤ 2^26): 200-аар хэсэглэсэн tagged баримт (v15-д татгалзагддаг), хилээс
 //     дээш ганц ObjStm.
 func v16Cases() []vCase {
 	in := func(name string) vCase {
@@ -60,13 +60,17 @@ func v16Cases() []vCase {
 		in("dss-tsa-revoked-after-signing"), // TSA revoked T+3с (genTime-аас хойш) → timestamp_invalid
 		in("dss-tsa-no-revocation"),         // TSA-ийн нотолгоо алга → revocation_unavailable
 		in("dss-tsa-crl-only"),              // TSA-д зөвхөн цэвэр 04 CRL → valid
-		in("objstm-chunked-large"),          // 900 хуудас, 90k tag объект, ObjStm бүр 200 гишүүн, B-B гарын үсэг → задарна
-		in("objstm-work-over-bound"),        // ганц ObjStm, ажил > 200 × 32 MiB → PDF_INVALID
+		in("objstm-chunked-large"),          // 200 хуудас, 20k /Alt-тай tag объект, ObjStm бүр 200 гишүүн, B-B → задарна
+		in("objstm-work-over-bound"),        // 1000 гишүүн × ~6.7 MB: Σ хос × урт > 200 × 32 MiB → PDF_INVALID
+		in("objstm-pair-reads-over-bound"),  // ганц ObjStm 8193 гишүүн: Σ хос² > 2^26 → PDF_INVALID
 	}
 }
 
-// objStmWorkLimit — validate.maxObjStmWork (200 × 32 MiB; README v16).
-const objStmWorkLimit = 200 * (32 << 20)
+// objStmWorkLimit, objStmPairReadsLimit — validate.maxObjStmWork (200 × 32 MiB), maxObjStmPairReads (2^26); README v16.
+const (
+	objStmWorkLimit      = 200 * (32 << 20)
+	objStmPairReadsLimit = 1 << 26
+)
 
 func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 	t.Helper()
@@ -146,31 +150,61 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		"dss-tsa-no-revocation":         tsaDSS(nil),
 		"dss-tsa-crl-only":              tsaDSS(nil, clean04),
 
-		"objstm-chunked-large":   vSignWith(t, p, v16Tagged(t, 90000), p.citizen, "GOLDEN TESTOV", vSigOpts{}),
-		"objstm-work-over-bound": vManyMembersPDF(v16OverBound()),
+		"objstm-chunked-large":         vSignWith(t, p, v16Tagged(t), p.citizen, "GOLDEN TESTOV", vSigOpts{}),
+		"objstm-work-over-bound":       vObjStmEndPDF(1000, 6_720_000, 512<<10),
+		"objstm-pair-reads-over-bound": vManyMembersPDF(8193),
 	}
 }
 
-// v16Tagged — vTaggedPDF(paras, 200); хуучин 1 GiB хил давсныг баталгаажуулна.
-func v16Tagged(t *testing.T, paras int) []byte {
+// v16Tagged — vTaggedPDF(20000, 200, 250): хуучин 1 GiB хилийг давдаг, шинэ хоёр хилд багтдаг (уншигчид хөнгөн).
+func v16Tagged(t *testing.T) []byte {
 	t.Helper()
-	doc, work := vTaggedPDF(paras, 200)
-	if work <= 1<<30 || work > objStmWorkLimit {
-		t.Fatalf("tagged %d: ObjStm ажил %d (1 GiB < ажил ≤ хил байх ёстой)", paras, work)
+	doc, work, reads := vTaggedPDF(20000, 200, 250)
+	if work <= 1<<30 || work > objStmWorkLimit || reads > objStmPairReadsLimit {
+		t.Fatalf("tagged: ObjStm ажил %d, хос² %d", work, reads)
 	}
 	return doc
 }
 
-// v16OverBound — vManyMembersPDF(n)-ийн ажил (n × задалсан урт) objStmWorkLimit-ээс хэтрэх хамгийн бага n.
-func v16OverBound() int {
-	n, l := 0, 0
-	for {
-		add := len(strconv.Itoa(n+2)) + len(strconv.Itoa(2*n)) + 2 + 2
-		n, l = n+1, l+add
-		if int64(n)*int64(l) > objStmWorkLimit {
-			return n
-		}
+// vObjStmEndPDF — нэг FlateDecode ObjStm: pairs гишүүн («0»), бүгд size байт өгөгдлийн төгсгөлд (дунд нь хоосон зай —
+// хайлт бүр бараг бүх stream-ийг задална) + бүгдийг заасан xref stream; pad — 16×len(doc) уншилтын төсөвт тайлбар.
+func vObjStmEndPDF(pairs, size, pad int) []byte {
+	var hdr bytes.Buffer
+	gap := size - 32*pairs - 2*pairs
+	for i := range pairs {
+		fmt.Fprintf(&hdr, "%d %d ", i+2, gap+2*i)
 	}
+	h := append(hdr.Bytes(), bytes.Repeat([]byte(" "), 32*pairs-hdr.Len())...)
+	data := append(append(h, bytes.Repeat([]byte(" "), gap)...), bytes.Repeat([]byte("0 "), pairs)...)
+	z := zdeflate(data)
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	o1 := b.Len()
+	b.WriteString("1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	stm := pairs + 2
+	ost := b.Len()
+	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n", stm, pairs, len(h), len(z))
+	b.Write(z)
+	b.WriteString("\nendstream\nendobj\n")
+	x := b.Len()
+	var rows bytes.Buffer
+	row := func(typ byte, f2, f3 int) {
+		rows.WriteByte(typ)
+		rows.Write([]byte{byte(f2 >> 16), byte(f2 >> 8), byte(f2)})
+		rows.Write([]byte{byte(f3 >> 16), byte(f3 >> 8), byte(f3)})
+	}
+	row(0, 0, 0)
+	row(1, o1, 0)
+	for i := range pairs {
+		row(2, stm, i)
+	}
+	row(1, ost, 0)
+	row(1, x, 0)
+	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /XRef /Size %d /Root 1 0 R /W [1 3 3] /Length %d >>\nstream\n", stm+1, stm+2, rows.Len())
+	b.Write(rows.Bytes())
+	b.WriteString("\nendstream\nendobj\n%" + string(bytes.Repeat([]byte("x"), pad)) + "\n")
+	fmt.Fprintf(&b, "startxref\n%d\n%%%%EOF\n", x)
+	return b.Bytes()
 }
 
 // ocspOf — der нь cert-ийн (олгогч issuer) OCSP хариу эсэх.
@@ -271,9 +305,9 @@ func vIDPExt(uris []string, user, ca, someReasons, indirect bool) pkix.Extension
 
 // vTaggedPDF — бүтцийн хувьд бодит tagged PDF (гарын үсэггүй): paras/100 хуудас (FlateDecode content, MCID бүхий 100
 // мөр), StructTreeRoot → Document → Sect (хуудас бүрд) → P (MCID), ParentTree (10 хуудас тутам Kids навч), бүх толь
-// perStream гишүүнтэй FlateDecode ObjStm-д (iText 200, qpdf 100), xref stream /W [1 4 2]. work — урьдчилсан шалгалтын
-// ObjStm-ийн ажил Σ (гишүүн × задалсан урт).
-func vTaggedPDF(paras, perStream int) (doc []byte, work int64) {
+// perStream гишүүнтэй FlateDecode ObjStm-д (iText 200, qpdf 100), xref stream /W [1 4 2]. altLen > 0 бол P бүр ийм урттай
+// /Alt тайлбартай. work, reads — урьдчилсан шалгалтын ObjStm-ийн ажил Σ (гишүүн × задалсан урт), Σ гишүүн².
+func vTaggedPDF(paras, perStream, altLen int) (doc []byte, work, reads int64) {
 	pages := (paras + 99) / 100
 	const base = 7
 	pageNum := func(k int) int { return base + 3*k }
@@ -304,7 +338,11 @@ func vTaggedPDF(paras, perStream int) (doc []byte, work int64) {
 		for i := lo; i < hi; i++ {
 			fmt.Fprintf(&pk, "%s ", ref(pBase+i))
 			fmt.Fprintf(&cs, "/P <</MCID %d>> BDC (Paragraph %d on page %d) Tj T* EMC\n", i-lo, i+1, k+1)
-			objs[pBase+i] = fmt.Sprintf("<< /Type /StructElem /S /P /P %s /Pg %s /K %d >>", ref(pageNum(k)+2), ref(pageNum(k)), i-lo)
+			alt := ""
+			if altLen > 0 {
+				alt = fmt.Sprintf(" /Alt (%s)", vAltText(i, altLen))
+			}
+			objs[pBase+i] = fmt.Sprintf("<< /Type /StructElem /S /P /P %s /Pg %s /K %d%s >>", ref(pageNum(k)+2), ref(pageNum(k)), i-lo, alt)
 		}
 		cs.WriteString("ET\n")
 		contents[pageNum(k)+1] = zdeflate(cs.Bytes())
@@ -353,6 +391,7 @@ func vTaggedPDF(paras, perStream int) (doc []byte, work int64) {
 		}
 		data := append(hdr.Bytes(), body.Bytes()...)
 		work += int64(len(chunk)) * int64(len(data))
+		reads += int64(len(chunk)) * int64(len(chunk))
 		z := zdeflate(data)
 		offsets[next] = b.Len()
 		fmt.Fprintf(&b, "%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n", next, len(chunk), hdr.Len(), len(z))
@@ -384,7 +423,18 @@ func vTaggedPDF(paras, perStream int) (doc []byte, work int64) {
 	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n", xref, xref+1, len(z))
 	b.Write(z)
 	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", offsets[xref])
-	return b.Bytes(), work
+	return b.Bytes(), work, reads
+}
+
+// vAltText — n урттай, мөр бүрд өөр /Alt текст (шахагдахдаа бодит текст шиг).
+func vAltText(i, n int) string {
+	words := []string{"contract", "party", "clause", "amount", "date", "signature", "payment", "term", "notice", "annex"}
+	var b bytes.Buffer
+	for k := 0; b.Len() < n; k++ {
+		b.WriteString(words[(i*7+k*3+k*k)%len(words)])
+		b.WriteByte(' ')
+	}
+	return b.String()[:n]
 }
 
 func zdeflate(b []byte) []byte {
@@ -395,26 +445,25 @@ func zdeflate(b []byte) []byte {
 	return z.Bytes()
 }
 
-// TestObjStmWorkRealisticLarge — 10 MiB-ийн хязгаарт (ValidatePDF, Prepare ~9.75 MiB) ойр, хууль ёсны бичигчийн хэлбэртэй
-// том tagged баримт: 1500 хуудас, 150k P элемент, ObjStm бүр 200 гишүүн (~12 MiB задалсан ObjStm, хуучин дүрмийн ажил
-// ≈ 2.3 GiB > 1 GiB) — CheckStructure-ийг давж, гарын үсэгтэй хувилбар нь бүрэн бүтэн гарын үсэг болж задарна.
+// TestObjStmWorkRealisticLarge — 10 MiB-ийн хязгаарт (ValidatePDF, Prepare ~9.75 MiB) багтах, хууль ёсны бичигчийн хэлбэртэй
+// том tagged баримт: 1500 хуудас, 150k P элемент, ObjStm бүр 200 гишүүн (~12 MiB задалсан ObjStm; v14-ийн ажил ≈ 2.6 GiB >
+// 1 GiB) — хоёр хилд багтаж CheckStructure-ийг давна; -race-гүй үед гарын үсэгтэй хувилбар end-to-end задарна (CI-д
+// ~7 с; -race-тэй ~2 мин тул алгасна — end-to-end-ийг корпусын objstm-chunked-large хамарна).
 func TestObjStmWorkRealisticLarge(t *testing.T) {
-	p := loadOrCreatePKI(t)
-	doc, work := vTaggedPDF(150000, 200)
-	t.Logf("tagged: %d bytes, ObjStm work %d (%.2f GiB)", len(doc), work, float64(work)/(1<<30))
-	if work <= 1<<30 || work > objStmWorkLimit || len(doc) > validate.MaxPAdESInputBytes {
-		t.Fatalf("тестийн баримт: %d байт, ажил %d", len(doc), work)
+	doc, work, reads := vTaggedPDF(150000, 200, 0)
+	t.Logf("tagged: %d bytes, ObjStm work %d (%.2f GiB), pair reads %d", len(doc), work, float64(work)/(1<<30), reads)
+	if work <= 1<<30 || work > objStmWorkLimit || reads > objStmPairReadsLimit || len(doc) > validate.MaxPAdESInputBytes {
+		t.Fatalf("тестийн баримт: %d байт, ажил %d, хос² %d", len(doc), work, reads)
 	}
 	start := time.Now()
 	if err := validate.CheckStructure(doc); err != nil {
 		t.Fatalf("CheckStructure: %v", err)
 	}
 	t.Logf("CheckStructure: %v", time.Since(start))
-	start = time.Now()
-	if _, err := ValidatePDF(context.Background(), doc, ValidateOptions{Offline: true}); ErrorCode(err) != CodePDFNoSignature {
-		t.Fatalf("ValidatePDF (гарын үсэггүй): %v", err)
+	if raceEnabled {
+		t.Skip("-race: end-to-end ValidatePDF (~2 мин) алгасна")
 	}
-	t.Logf("ValidatePDF unsigned: %v", time.Since(start))
+	p := loadOrCreatePKI(t)
 	signed := vSignWith(t, p, doc, p.citizen, "GOLDEN TESTOV", vSigOpts{})
 	start = time.Now()
 	rep, err := ValidatePDF(context.Background(), signed, ValidateOptions{Offline: true, Time: goldenNow,

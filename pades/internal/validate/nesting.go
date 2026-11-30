@@ -62,18 +62,18 @@ const (
 	// (Linux-д `fatal error: out of memory`) эсвэл хязгааргүй давталт болно. 10 MiB-ийн хууль ёсны баримтад хэдэн арван
 	// мянгаас хэтрэхгүй.
 	maxXrefSize = 1 << 21
-	// maxObjStmWork — ObjStm-ийн гишүүн хайлтын ажлын дээд хэмжээ: Σ (толгойд уншсан «дугаар offset» хосын тоо ×
-	// задалсан өгөгдлийн урт). gerege-systems/pdf (digitorus) нь ObjStm доторх объект бүрийг хайхдаа stream-ийг дахин
-	// задалж толгойг эхнээс нь уншдаг (индексгүй; Extract xref-ийн объект бүрийг resolve хийдэг) тул 100k гишүүнтэй
-	// ~1 MB ObjStm нь ~100 GB-ийн ажил болно.
-	//
-	// Хил = maxObjStmMembers × maxObjStmBytes: бичигчид ObjStm-ийг жижиг хэсэглэдэг (qpdf 100, pdf-lib 50, iText 200
-	// гишүүн), FlateDecode ObjStm-ийн задалсан нийт урт ≤ maxObjStmBytes тул ObjStm бүр ≤ 200 гишүүнтэй баримт хэмжээнээсээ
-	// үл хамааран хэзээ ч энэ хилд хүрэхгүй (Σ хос × урт ≤ 200 × Σ урт). 1 GiB байхдаа ~70k+ tag объекттой (200-аар
-	// хэсэглэсэн, ~5 MiB задалсан ObjStm) хууль ёсны баримтыг PDF_INVALID болгодог байв (corpus v16). Ганц том ObjStm
-	// (100k гишүүн) хил давсан хэвээр.
-	maxObjStmMembers = 200
-	maxObjStmWork    = maxObjStmMembers * maxObjStmBytes
+	// ObjStm-ийн гишүүн хайлтын ажил. gerege-systems/pdf (digitorus) нь ObjStm доторх объект бүрийг хайхдаа stream-ийг
+	// дахин задалж толгойг эхнээс нь уншдаг (индексгүй; Extract xref-ийн объект бүрийг resolve хийдэг): i-р гишүүнийг
+	// олоход i хос токенчилж, түүний offset хүртэл задална. Хоёр хэмжээс тус тусдаа хязгаартай (CI-д хэмжсэн, corpus v16):
+	//   - maxObjStmWork — Σ (толгойд уншсан хос × задалсан урт): задлалтын ажил. Хил = maxObjStmMembers × maxObjStmBytes —
+	//     ObjStm бүр ≤ 200 гишүүнтэй (qpdf 100, pdf-lib 50, iText 200) FlateDecode баримт хэзээ ч хүрэхгүй (Σ урт ≤ 32 MiB).
+	//     Хил дээрх хамгийн хүнд хэлбэр (200 гишүүн × 32 MiB) ~3 с.
+	//   - maxObjStmPairReads — Σ хос²: токенчлолын ажил (гишүүн тутамд ~240 нс). 2^26 = ганц ObjStm-д 8192 гишүүн (~8 с);
+	//     200-аар хэсэглэсэн баримтад 335k гишүүн (бодит tag-тай 10 MiB баримт ~150k).
+	// v14-ийн ганц «≤ 1 GiB» хил нь 200-аар хэсэглэсэн ~70k+ tag объекттой хууль ёсны баримтыг PDF_INVALID болгодог байв.
+	maxObjStmMembers   = 200
+	maxObjStmWork      = maxObjStmMembers * maxObjStmBytes
+	maxObjStmPairReads = 1 << 26
 )
 
 // ErrStructure — PDF-ийн бүтэц хэт гүн давхарласан эсвэл хэт төвөгтэй (CheckStructure).
@@ -87,8 +87,9 @@ type nestScan struct {
 	fromTrailer bool
 	// sections — xref хэсгийн тоо: `trailer`-ийн араах толь + /Type /XRef толь (Prev гинж ≤ maxXrefSections; гинжийн
 	// хэсэг бүр файлд байгаа тул энэ тоо гинжийн уртаас бага биш). xrefEntries — бүх xref stream-ийн мөрийн нийлбэр
-	// (/Index-ийн тоонууд, /Index байхгүй бол /Size) ≤ maxXrefSize. objStmWork — maxObjStmWork-ийг үз.
-	sections, xrefEntries, objStmWork int64
+	// (/Index-ийн тоонууд, /Index байхгүй бол /Size) ≤ maxXrefSize. objStmWork, objStmPairReads — maxObjStmWork,
+	// maxObjStmPairReads-ийг үз.
+	sections, xrefEntries, objStmWork, objStmPairReads int64
 }
 
 type nestTok int
@@ -455,12 +456,16 @@ func (s *nestScan) objStm(b []byte, l *nestLex, info objStmInfo) error {
 	return s.chargeObjStm(pairs, int64(len(data)))
 }
 
-// chargeObjStm — нэг ObjStm-ийн гишүүн хайлтын ажил (хосын тоо × өгөгдлийн урт)-ыг maxObjStmWork-оос хасна.
+// chargeObjStm — нэг ObjStm-ийн гишүүн хайлтын ажлыг хасна: хос × өгөгдлийн урт (maxObjStmWork), хос² (maxObjStmPairReads).
 func (s *nestScan) chargeObjStm(pairs, n int64) error {
 	if pairs > 0 && n > 0 && pairs > (maxObjStmWork-s.objStmWork)/n {
 		return ErrStructure
 	}
+	if pairs > 0 && pairs > (maxObjStmPairReads-s.objStmPairReads)/pairs {
+		return ErrStructure
+	}
 	s.objStmWork += pairs * n
+	s.objStmPairReads += pairs * pairs
 	return nil
 }
 
