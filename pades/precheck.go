@@ -15,16 +15,23 @@ import (
 	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
 
 	eid "github.com/gerege-systems/eid-mongolia-sdk-go"
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // precheck — PRECHECKS.md-ийн «хөнгөн» шалгуур (validator-гүй; native SDK-ууд яг ижлээр давтана). Буцаах: шинэ баримт
 // эсэх (гарын үсгийн объект алга), энэ гарын үсгийн revIndex, шалгасан e-Seal гарын үсгүүд (Sig толины объектын дугаар →
 // байрлал; APPEARANCE_SPEC.md §6.6 docIdFromStamps). issuers — eID олгогч CA (04/05 + signer-ийн олгогч).
 func precheck(doc []byte, issuers []*x509.Certificate) (newDoc bool, revIndex int, seals map[uint32]int, err error) {
+	return precheckIn(newPDFDoc(doc, nil), issuers)
+}
+
+// precheckIn — precheck over the operation's pdfDoc.
+func precheckIn(d *pdfDoc, issuers []*x509.Certificate) (newDoc bool, revIndex int, seals map[uint32]int, err error) {
+	doc := d.doc
 	if encrypted(doc) {
 		return false, 0, nil, newErr(CodePDFEncrypted, "шифрлэгдсэн PDF дэмжигдэхгүй", nil)
 	}
-	sigs, locked, hasDSS, err := scanSignatures(doc)
+	sigs, locked, hasDSS, err := scanSignaturesIn(d)
 	if err != nil {
 		return false, 0, nil, newErr(CodePDFInvalid, "PDF биш эсвэл эвдэрсэн", err)
 	}
@@ -83,39 +90,46 @@ type sigDict struct {
 // scanSignatures — xref-ийн (сүүлийн revision) объект бүрээс /ByteRange ба /Contents хоёулаа бүхий толь (объектын
 // дугаараар эрэмбэлсэн) ба DocMDP P=1 түгжээ (Catalog /Perms /DocMDP эсвэл аль нэг Sig-ийн /Reference).
 func scanSignatures(doc []byte) (sigs []sigDict, locked, hasDSS bool, err error) {
+	return scanSignaturesIn(newPDFDoc(doc, nil))
+}
+
+// scanSignaturesIn — scanSignatures over the operation's pdfDoc (objects through its cache and budget).
+func scanSignaturesIn(d *pdfDoc) (sigs []sigDict, locked, hasDSS bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			sigs, locked, hasDSS, err = nil, false, false, fmt.Errorf("PDF задлах: %v", r)
 		}
 	}()
-	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	r, err := d.reader()
 	if err != nil {
 		return nil, false, false, err
 	}
-	if r.Trailer().Key("Root").Kind() != pdf.Dict {
+	c := d.c
+	root := c.Key(r.Trailer(), "Root")
+	if root.Kind() != pdf.Dict {
 		return nil, false, false, errors.New("Catalog алга") //lint:ignore ST1005 Catalog = PDF объектын нэр
 	}
-	hasDSS = r.Trailer().Key("Root").Key("DSS").Kind() == pdf.Dict
-	if docMDPP1(r.Trailer().Key("Root").Key("Perms").Key("DocMDP")) {
+	hasDSS = c.Key(root, "DSS").Kind() == pdf.Dict
+	if docMDPP1(c, c.Key(c.Key(root, "Perms"), "DocMDP")) {
 		locked = true
 	}
 	for _, x := range r.Xref() {
-		v := r.Resolve(x.Ptr(), x.Ptr())
-		if v.Kind() != pdf.Dict || v.Key("ByteRange").IsNull() || v.Key("Contents").IsNull() {
+		v := c.Entry(r, x.Ptr())
+		if v.Kind() != pdf.Dict || c.Key(v, "ByteRange").IsNull() || c.Key(v, "Contents").IsNull() {
 			continue
 		}
 		ptr := x.Ptr()
-		s := sigDict{obj: ptr.GetID(), subFilter: v.Key("SubFilter").Name()}
-		br := v.Key("ByteRange")
+		s := sigDict{obj: ptr.GetID(), subFilter: c.Key(v, "SubFilter").Name()}
+		br := c.Key(v, "ByteRange")
 		for i := range br.Len() {
-			e := br.Index(i)
+			e := c.Index(br, i)
 			if e.Kind() != pdf.Integer {
 				s.byteRange = nil
 				break
 			}
 			s.byteRange = append(s.byteRange, e.Int64())
 		}
-		if docMDPP1(v) {
+		if docMDPP1(c, v) {
 			locked = true
 		}
 		sigs = append(sigs, s)
@@ -125,13 +139,13 @@ func scanSignatures(doc []byte) (sigs []sigDict, locked, hasDSS bool, err error)
 }
 
 // docMDPP1 — Sig толийн /Reference массивын аль нэг мөр /TransformMethod /DocMDP, /TransformParams /P 1.
-func docMDPP1(sig pdf.Value) bool {
-	ref := sig.Key("Reference")
+func docMDPP1(c *pdfwork.Cache, sig pdf.Value) bool {
+	ref := c.Key(sig, "Reference")
 	for i := range ref.Len() {
-		e := ref.Index(i)
-		m := e.Key("TransformMethod")
-		if (m.IsNull() || m.Name() == "DocMDP") && e.Key("TransformParams").Key("P").Kind() == pdf.Integer &&
-			e.Key("TransformParams").Key("P").Int64() == 1 {
+		e := c.Index(ref, i)
+		m := c.Key(e, "TransformMethod")
+		p := c.Key(c.Key(e, "TransformParams"), "P")
+		if (m.IsNull() || m.Name() == "DocMDP") && p.Kind() == pdf.Integer && p.Int64() == 1 {
 			return true
 		}
 	}

@@ -18,12 +18,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/gerege-systems/pdf"
 	"golang.org/x/text/unicode/norm"
 
 	eid "github.com/gerege-systems/eid-mongolia-sdk-go"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/core"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/eidcrypto"
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/validate"
 )
 
@@ -187,16 +187,23 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 
 	inSum := sha256.Sum256(doc)
 	inHex := hex.EncodeToString(inSum[:])
-	newDoc, revIndex, seals, err := precheck(doc, append(eidcrypto.Issuers(), chain[0]))
+	// One work budget for every PDF read of this Prepare (pdfwork): the pades-level passes share one reader and cache
+	// over doc (pd); the core calls share the budget (op).
+	budget := pdfwork.NewBudget()
+	pd, op := newPDFDoc(doc, budget), core.Op{Budget: budget}
+	newDoc, revIndex, seals, err := precheckIn(pd, append(eidcrypto.Issuers(), chain[0]))
 	if err != nil {
 		return nil, err
 	}
 	seal := eid.IsSealCertificate(cert)
 	// QR-тэй дардас: иргэний дардас (§3) эсвэл QR-тэй тамга (§6.5).
 	drawsQR := o.Appearance != nil && (!seal || o.sealQR)
-	docID, err := resolveDocID(doc, newDoc, seals, o.DocID)
+	docID, err := resolveDocIDIn(pd, newDoc, seals, o.DocID)
 	if err != nil {
 		return nil, err
+	}
+	if budget.Exceeded() {
+		return nil, newErr(CodePDFInvalid, "PDF задлах ажлын хязгаар хэтэрлээ", nil)
 	}
 	base, pageHex := doc, ""
 	hasPage := newDoc && o.VerifyPage
@@ -205,7 +212,7 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 		if !fileOK {
 			return nil, newErr(CodeRequestInvalid, "fileName заавал, ≤ 120 тэмдэгт", nil)
 		}
-		base, err = core.InsertVerifyPage(doc, core.PageData{
+		base, err = op.InsertVerifyPage(doc, core.PageData{
 			Brand: pageBrand, FileName: fileName, DocumentHash: inHex, FileSize: int64(len(doc)), DocID: docID,
 			VerifyURL: pageVerifyURL + docID, TrustURL: pageTrustURL, CAName: cert.Issuer.CommonName, TSAName: pageTSAName,
 			Provider: pageProvider, Lang: o.Lang,
@@ -223,9 +230,9 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 	var prep *core.Prepared
 	var vis core.Visible
 	if o.Appearance == nil {
-		prep, err = core.PrepareSignatureWithReason(base, now, name, o.Reason)
+		prep, err = op.PrepareSignatureWithReason(base, now, name, o.Reason)
 	} else {
-		if vis, err = visibleSpec(doc, o, name, now, docID, revIndex, seal, drawsQR); err != nil {
+		if vis, err = visibleSpecOp(op, doc, o, name, now, docID, revIndex, seal, drawsQR); err != nil {
 			return nil, err
 		}
 		// vis.Page counts the input's pages; a verify page added in front shifts them by one in base (§1b).
@@ -233,7 +240,7 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 		if hasPage && o.VerifyPagePosition == VerifyPageFirst {
 			onBase.Page++
 		}
-		prep, err = core.PrepareSignatureVisible(base, now, name, o.Reason, onBase)
+		prep, err = op.PrepareSignatureVisible(base, now, name, o.Reason, onBase)
 		if errors.Is(err, core.ErrAppearance) {
 			return nil, newErr(CodeRequestInvalid, "appearance: "+strings.TrimPrefix(err.Error(), "pades: "), err)
 		}
@@ -305,16 +312,21 @@ func roleText(s string) bool {
 // (хоосон байж болно — QR зурах бол visibleSpec REQUEST_INVALID). Гарын үсэгтэй баримтад санамсаргүй docId ҮҮСГЭХГҮЙ:
 // CA одоогоор rev > 1-ийн бүртгэлийг үл мэдэгдэх docId-д татгалздаг (DOC_NOT_FOUND) — QR хэзээ ч шийдэгдэхгүй.
 func resolveDocID(doc []byte, newDoc bool, seals map[uint32]int, given string) (string, error) {
+	return resolveDocIDIn(newPDFDoc(doc, nil), newDoc, seals, given)
+}
+
+// resolveDocIDIn — resolveDocID over the operation's pdfDoc.
+func resolveDocIDIn(d *pdfDoc, newDoc bool, seals map[uint32]int, given string) (string, error) {
 	if newDoc {
 		if given != "" {
 			return given, nil
 		}
 		return randUUID()
 	}
-	found := docIDFromPage(doc)
+	found := docIDFromPageIn(d)
 	if found == "" {
 		var err error
-		if found, err = docIDFromStamps(doc, seals); err != nil {
+		if found, err = docIDFromStampsIn(d, seals); err != nil {
 			return "", newErr(CodePDFInvalid, "PDF задарсангүй (гарын үсгийн дардас)", err)
 		}
 	}
@@ -329,12 +341,17 @@ func resolveDocID(doc []byte, newDoc bool, seals map[uint32]int, given string) (
 // (§6.2). qr бол docId заавал (гарын үсэгтэй баримтад verify хуудас, маркертай дардас, opts.docId-ийн аль нь ч алга →
 // REQUEST_INVALID, v0.30.0-тэй ижил).
 func visibleSpec(doc []byte, o PrepareOptions, name string, now time.Time, docID string, revIndex int, seal, qr bool) (core.Visible, error) {
+	return visibleSpecOp(core.Op{}, doc, o, name, now, docID, revIndex, seal, qr)
+}
+
+// visibleSpecOp — visibleSpec charged to op's budget.
+func visibleSpecOp(op core.Op, doc []byte, o PrepareOptions, name string, now time.Time, docID string, revIndex int, seal, qr bool) (core.Visible, error) {
 	a := o.Appearance
 	if docID == "" && qr {
 		return core.Visible{}, newErr(CodeRequestInvalid, "appearance: docId заавал (баримтад verify хуудас, QR дардас алга)", nil)
 	}
 	// page 0 / байхгүй = eID verify хуудас БИШ сүүлийн хуудас (PLACEMENT_SPEC §1a); тодорхой дугаар хэвээр.
-	last, n, err := core.DefaultStampPage(doc, pageVerifyURL+docID)
+	last, n, err := op.DefaultStampPage(doc, pageVerifyURL+docID)
 	if err != nil {
 		return core.Visible{}, newErr(CodePDFInvalid, "PDF задарсангүй", err)
 	}
@@ -369,7 +386,8 @@ func encrypted(doc []byte) (enc bool) {
 			enc = encryptKey.Match(doc)
 		}
 	}()
-	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	// Only the xref and the trailer are read (Keys does not resolve) — a fresh budget bounds them.
+	r, err := pdfwork.Open(doc, pdfwork.NewBudget())
 	if err != nil {
 		// digitorus нь зарим шифрлэлтийг (AES-256) нээж чадахгүй — trailer/xref stream-ийн /Encrypt түлхүүрээр.
 		return encryptKey.Match(doc)

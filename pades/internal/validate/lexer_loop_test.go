@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/gerege-systems/pdf"
 )
 
 // lexLoopPDF — нэг объекттой classic xref PDF; objStm бол объект 1 нь шахаагүй ObjStm, объект 2 түүний дотор.
@@ -56,7 +58,7 @@ func TestExtractRejectsUnterminatedObjectsPromptly(t *testing.T) {
 			select {
 			case err := <-done:
 				// "/N хэт их": толгойн хос (5) нь xref-ийн заасан объект (2) биш — CheckStructure (checkObjStmIDs) түрүүлж
-				// ErrStructure өгнө; аль аль нь хурдан татгалзалт.
+				// ErrStructure өгнө (уншигчийн давталтыг доор шууд шалгана).
 				if !errors.Is(err, ErrNotPDF) && !(name == "ObjStm /N хэт их" && errors.Is(err, ErrStructure)) {
 					t.Fatalf("хүлээсэн ErrNotPDF, авсан %v", err)
 				}
@@ -64,5 +66,31 @@ func TestExtractRejectsUnterminatedObjectsPromptly(t *testing.T) {
 				t.Fatal("Extract буцсангүй (lexer мөнхийн давталт)")
 			}
 		})
+	}
+}
+
+// TestObjStmHugeNStopsAtEOF — the reader loop the "/N хэт их" case guards: /N 2·10^9 with one header pair, the member
+// looked up is not in it — the library must stop at the end of the data and fail promptly. CheckStructure now rejects
+// such a header before Extract reads it, so the loop is exercised on the library directly.
+func TestObjStmHugeNStopsAtEOF(t *testing.T) {
+	doc := lexLoopPDFN("1", true, 2_000_000_000, "5 0 ")
+	done := make(chan bool, 1)
+	go func() {
+		defer func() { done <- recover() != nil }()
+		r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+		if err != nil {
+			panic(err)
+		}
+		xs := r.Xref()
+		p := xs[2].Ptr()
+		r.Resolve(p, p)
+	}()
+	select {
+	case failed := <-done:
+		if !failed {
+			t.Fatal("object 2 resolved although its header pair is missing")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ObjStm header scan did not stop at the end of the data")
 	}
 }

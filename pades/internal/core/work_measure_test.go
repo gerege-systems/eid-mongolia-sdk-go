@@ -1,0 +1,150 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
+)
+
+// TestWorkMeasureContract — CI measurement of the pdfwork budget (it runs where the tests run verbose: the contract
+// workflow's `go test -v -run Contract ./...`; skipped otherwise). Logs time and charged work for legitimate large
+// inputs and for hostile inputs driven to each limit.
+func TestWorkMeasureContract(t *testing.T) {
+	if !testing.Verbose() {
+		t.Skip("measurement: go test -v")
+	}
+	measure := func(name string, f func(b *pdfwork.Budget) error) {
+		b := pdfwork.NewBudget()
+		start := time.Now()
+		err := func() (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("%v", r)
+				}
+			}()
+			return f(b)
+		}()
+		t.Logf("MEASURE %s: %v, plain %d B (%.1f%% of %d), stm %d B (%.1f%% of %d), err %v", name,
+			time.Since(start).Round(time.Millisecond), b.Plain, 100*float64(b.Plain)/float64(b.PlainMax), b.PlainMax,
+			b.Stm, 100*float64(b.Stm)/float64(b.StmMax), b.StmMax, err)
+	}
+	suggest := func(doc []byte, page int) func(b *pdfwork.Budget) error {
+		return func(b *pdfwork.Budget) error {
+			_, err := Op{Budget: b}.SuggestVisible(doc, "", page, 1000, 1000, 10000, 5000, false)
+			return err
+		}
+	}
+	// A full pass over every xref object on the same budget (pades scanSignatures / docId rules), then the page walk.
+	pass := func(doc []byte, page int) func(b *pdfwork.Budget) error {
+		return func(b *pdfwork.Budget) error {
+			r, err := pdfwork.Open(doc, b)
+			if err != nil {
+				return err
+			}
+			c := pdfwork.NewCache()
+			for _, x := range r.Xref() {
+				v := c.Entry(r, x.Ptr())
+				_, _ = c.Key(v, "ByteRange"), c.Key(c.Key(v, "A"), "URI")
+			}
+			return suggest(doc, page)(b)
+		}
+	}
+
+	dense, _ := denseTfPDF(5000, 1<<20)
+	measure(fmt.Sprintf("legit: dense Tf page, 5 000 runs, fonts in a 1 MiB object stream (%d B)", len(dense)), suggest(dense, 1))
+	tagged := taggedObjStmPDF(t, 1500)
+	measure(fmt.Sprintf("legit: 1 500-page tagged document in object streams (%d B), full pass + walk", len(tagged)), pass(tagged, 0))
+	large := largeClassicPDF(9_000)
+	measure(fmt.Sprintf("legit: %d-byte classic document, 9 000 pages with content, full pass + walk", len(large)), pass(large, 0))
+
+	// Hostile, plain limit: a 4 MiB array of 1-byte tokens re-read through the library (no cache) until the limit.
+	tokens := pageTreePDF("<< /Type /Pages /Kids [] /Count 0 >>", "["+strings.Repeat("0 ", 2<<20)+"]")
+	measure("hostile: 4 MiB of 1-byte tokens re-parsed to the plain limit", func(b *pdfwork.Budget) error {
+		r, err := pdfwork.Open(tokens, b)
+		if err != nil {
+			return err
+		}
+		xs := r.Xref()
+		p := xs[3].Ptr()
+		for {
+			r.Resolve(p, p)
+		}
+	})
+	// Hostile, object-stream limit: a member of a 32 MiB decoded stream looked up through the library until the limit.
+	big := objStmTreePDF("<< /Type /Pages /Kids [] /Pad (" + strings.Repeat("x", 32<<20) + ") >>")
+	measure("hostile: 32 MiB decoded object stream looked up to the stm limit", func(b *pdfwork.Budget) error {
+		r, err := pdfwork.Open(big, b)
+		if err != nil {
+			return err
+		}
+		xs := r.Xref()
+		p := xs[2].Ptr()
+		for {
+			r.Resolve(p, p)
+		}
+	})
+	// Hostile, object-stream limit with a token-dense header: 300 000 header pairs, the member last.
+	var head strings.Builder
+	for i := range 300_000 {
+		fmt.Fprintf(&head, "%d 0 ", 1_000_000+i)
+	}
+	dhdr := objStmHeaderPDF(head.String())
+	measure("hostile: 300 000-pair object-stream header scanned to the limit", func(b *pdfwork.Budget) error {
+		r, err := pdfwork.Open(dhdr, b)
+		if err != nil {
+			return err
+		}
+		xs := r.Xref()
+		p := xs[2].Ptr()
+		for {
+			r.Resolve(p, p)
+		}
+	})
+}
+
+// largeClassicPDF — n pages, each with its own ~800-byte content stream, one shared font (classic xref).
+func largeClassicPDF(n int) []byte {
+	objs := []string{"", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
+	var kids []string
+	for i := range n {
+		kids = append(kids, fmt.Sprintf("%d 0 R", 4+2*i))
+	}
+	objs[0] = "<< /Type /Pages /Kids [" + strings.Join(kids, " ") + fmt.Sprintf("] /Count %d >>", n)
+	line := strings.Repeat("BT /F1 10 Tf 72 700 Td (The quick brown fox jumps over the lazy dog) Tj ET\n", 10)
+	for i := range n {
+		objs = append(objs, fmt.Sprintf("<< /Type /Page /Parent 2 0 R %s /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>", letter, 5+2*i),
+			fxStream("", line))
+	}
+	return pageTreePDF(objs...)
+}
+
+// objStmHeaderPDF — objStmTreePDF whose object stream header lists the given pairs before object 2 (the member).
+func objStmHeaderPDF(pairs string) []byte {
+	member := "<< /Type /Pages /Kids [] >>"
+	return xrefStmMember(pairs, member)
+}
+
+// xrefStmMember — obj 1 Catalog, obj 2 the last member of ObjStm 3 after the extra header pairs, obj 4 xref stream.
+func xrefStmMember(pairs, member string) []byte {
+	head := pairs + "2 0 "
+	n := strings.Count(head, " ") / 2
+	var b strings.Builder
+	b.WriteString("%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+	off1 := b.Len()
+	b.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	off3 := b.Len()
+	b.WriteString("3 0 obj\n" + fxFlate(fmt.Sprintf("/Type /ObjStm /N %d /First %d ", n, len(head)), head+member) + "\nendobj\n")
+	off4 := b.Len()
+	row := func(t byte, f2 int, f3 byte) string {
+		return string([]byte{t, byte(f2 >> 24), byte(f2 >> 16), byte(f2 >> 8), byte(f2), f3})
+	}
+	// The library finds a member by its header id, not by this index (≤ 255 here).
+	rows := row(0, 0, 0xff) + row(1, off1, 0) + row(2, 3, byte(min(n-1, 255))) + row(1, off3, 0) + row(1, off4, 0)
+	fmt.Fprintf(&b, "4 0 obj\n<< /Type /XRef /Size 5 /W [1 4 1] /Index [0 5] /Root 1 0 R /Length %d >>\nstream\n", len(rows))
+	b.WriteString(rows)
+	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", off4)
+	return []byte(b.String())
+}

@@ -26,6 +26,8 @@ import (
 	"github.com/gerege-systems/pdf"
 	"golang.org/x/crypto/cryptobyte"
 	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // Задлах үе шат (hostile оролт). digitorus/pdf нь дайсагнасан PDF-д зориулагдаагүй: гүн
@@ -145,7 +147,7 @@ func extractWith(doc []byte, p profile) (sigs []RawSignature, err error) {
 	if err := CheckStructure(doc); err != nil {
 		return nil, err
 	}
-	rdr, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	rdr, err := pdfwork.Open(doc, pdfwork.NewBudget()) // every read charged: Key on references re-parses (pdfwork)
 	if err != nil {
 		// digitorus нь AES-256 / хэрэглэгчийн нууц үгтэй баримтыг нээхгүй — trailer/xref stream-ийн /Encrypt түлхүүрээр.
 		if encryptRef.Match(doc) {

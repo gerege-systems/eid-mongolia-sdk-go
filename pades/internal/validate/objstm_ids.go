@@ -1,13 +1,14 @@
 package validate
 
 import (
-	"bytes"
 	"io"
 	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/gerege-systems/pdf"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // checkObjStmIDs — every reader must find the same object-stream member. gerege-systems/pdf (Go core: Prepare,
@@ -32,7 +33,7 @@ func checkObjStmIDs(doc []byte) (err error) {
 			err = nil // the caller makes a document the library panics on PDF_INVALID
 		}
 	}()
-	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	r, err := pdfwork.Open(doc, pdfwork.NewBudget())
 	if err != nil {
 		return nil
 	}

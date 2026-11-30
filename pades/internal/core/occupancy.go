@@ -37,35 +37,41 @@ var errUnscannable = errors.New("pades: page content not scannable")
 // order (content stream order, then /Annots order). box is the page's normalised CropBox/MediaBox (h100), used only for
 // the background-fill rule. Any error is errUnscannable (wrapped).
 func Occupancy(page pdf.Value, box [4]int) (out [][4]int, err error) {
+	return occupancy(newObjCache(), page, box)
+}
+
+// occupancy — Occupancy reading objects through the operation's cache (a font or form XObject named by thousands of
+// Tf / Do operators is parsed once).
+func occupancy(c *objCache, page pdf.Value, box [4]int) (out [][4]int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			rethrowLimit(r)
 			out, err = nil, fmt.Errorf("%w: %v", errUnscannable, r)
 		}
 	}()
-	s := &occScanner{page: box, fonts: map[uint32]*occFont{}}
-	content, err := s.pageContent(page.Key("Contents"))
+	s := &occScanner{page: box, fonts: map[uint32]*occFont{}, c: c}
+	content, err := s.pageContent(c.key(page, "Contents"))
 	if err != nil {
 		return nil, err
 	}
-	res := inherited(page, "Resources")
+	res := inherited(c, page, "Resources")
 	if err := s.run(content, res, gstate{ctm: identity, lw: 1, th: 1, font: defaultFont}, 0); err != nil {
 		return nil, err
 	}
-	if err := s.annots(page.Key("Annots")); err != nil {
+	if err := s.annots(c.key(page, "Annots")); err != nil {
 		return nil, err
 	}
 	return s.boxes, nil
 }
 
 // inherited — a page attribute, following /Parent (depth ≤ 32).
-func inherited(page pdf.Value, key string) pdf.Value {
+func inherited(c *objCache, page pdf.Value, key string) pdf.Value {
 	v := page
 	for range maxSerializeDepth {
-		if x := v.Key(key); !x.IsNull() {
+		if x := c.key(v, key); !x.IsNull() {
 			return x
 		}
-		if v = v.Key("Parent"); v.Kind() != pdf.Dict {
+		if v = c.key(v, "Parent"); v.Kind() != pdf.Dict {
 			break
 		}
 	}
@@ -180,27 +186,27 @@ func (s *occScanner) font(v pdf.Value) *occFont {
 	if f, ok := s.fonts[id]; ok && id != 0 {
 		return f
 	}
-	f := loadFont(v)
+	f := loadFont(s.c, v)
 	if id != 0 {
 		s.fonts[id] = f
 	}
 	return f
 }
 
-func loadFont(v pdf.Value) *occFont {
-	switch v.Key("Subtype").Name() {
+func loadFont(oc *objCache, v pdf.Value) *occFont {
+	switch oc.key(v, "Subtype").Name() {
 	case "Type3":
 		return defaultFont
 	case "Type0":
-		if enc := v.Key("Encoding"); enc.Kind() != pdf.Name || (enc.Name() != "Identity-H" && enc.Name() != "Identity-V") {
+		if enc := oc.key(v, "Encoding"); enc.Kind() != pdf.Name || (enc.Name() != "Identity-H" && enc.Name() != "Identity-V") {
 			return &occFont{kind: fontComposite}
 		}
 		f := &occFont{kind: fontIdentity, dw: 1000, w: map[int]float64{}}
-		d := v.Key("DescendantFonts").Index(0)
-		if dw, ok := number(d.Key("DW")); ok {
+		d := oc.index(oc.key(v, "DescendantFonts"), 0)
+		if dw, ok := number(oc.key(d, "DW")); ok {
 			f.dw = dw
 		}
-		w := d.Key("W")
+		w := oc.key(d, "W")
 		n := min(w.Len(), occMaxWEntries)
 		budget := occMaxWAssign
 		set := func(cid int, val float64) bool {
@@ -214,21 +220,21 @@ func loadFont(v pdf.Value) *occFont {
 		}
 	read:
 		for i := 0; i < n; {
-			c0, ok := number(w.Index(i))
+			c0, ok := number(oc.index(w, i))
 			if !ok || i+1 >= n {
 				break
 			}
-			if arr := w.Index(i + 1); arr.Kind() == pdf.Array {
+			if arr := oc.index(w, i+1); arr.Kind() == pdf.Array {
 				for j := range min(arr.Len(), occMaxWEntries) {
-					if x, ok := number(arr.Index(j)); ok && !set(SatInt(c0)+j, x) {
+					if x, ok := number(oc.index(arr, j)); ok && !set(SatInt(c0)+j, x) {
 						break read
 					}
 				}
 				i += 2
 				continue
 			}
-			c1, ok1 := number(w.Index(i + 1))
-			x, ok2 := number(w.Index(i + 2))
+			c1, ok1 := number(oc.index(w, i+1))
+			x, ok2 := number(oc.index(w, i+2))
 			if !ok1 || !ok2 || i+2 >= n {
 				break
 			}
@@ -242,18 +248,18 @@ func loadFont(v pdf.Value) *occFont {
 		return f
 	}
 	f := &occFont{kind: fontSimple, missing: 1000}
-	if fc, ok := number(v.Key("FirstChar")); ok {
+	if fc, ok := number(oc.key(v, "FirstChar")); ok {
 		f.first = SatInt(fc)
 	}
-	ws := v.Key("Widths")
+	ws := oc.key(v, "Widths")
 	for i := range min(ws.Len(), 256) {
-		x, ok := number(ws.Index(i))
+		x, ok := number(oc.index(ws, i))
 		if !ok {
 			x = math.NaN()
 		}
 		f.widths = append(f.widths, x)
 	}
-	if mw, ok := number(v.Key("FontDescriptor").Key("MissingWidth")); ok && mw > 0 {
+	if mw, ok := number(oc.key(oc.key(v, "FontDescriptor"), "MissingWidth")); ok && mw > 0 {
 		f.missing = mw
 	}
 	return f
@@ -608,6 +614,7 @@ type occScanner struct {
 	ops   int
 	boxes [][4]int
 	fonts map[uint32]*occFont
+	c     *objCache
 }
 
 func (s *occScanner) emit(r rect) error {
@@ -624,7 +631,7 @@ func (s *occScanner) stream(v pdf.Value) ([]byte, error) {
 	if v.Kind() != pdf.Stream {
 		return nil, fmt.Errorf("%w: not a stream", errUnscannable)
 	}
-	f, p := v.Key("Filter"), v.Key("DecodeParms")
+	f, p := s.c.key(v, "Filter"), s.c.key(v, "DecodeParms")
 	switch {
 	case f.IsNull() && p.IsNull():
 	case f.Kind() == pdf.Name && f.Name() == "FlateDecode" && p.IsNull():
@@ -657,7 +664,7 @@ func (s *occScanner) pageContent(c pdf.Value) ([]byte, error) {
 	case pdf.Array:
 		var out []byte
 		for i := range c.Len() {
-			b, err := s.stream(c.Index(i))
+			b, err := s.stream(s.c.index(c, i))
 			if err != nil {
 				return nil, err
 			}
@@ -865,7 +872,7 @@ func (s *occScanner) run(content []byte, res pdf.Value, g gstate, depth int) err
 			}
 		case "Tf":
 			if len(args) == 2 && args[0].kind == tName && args[1].kind == tNum {
-				g.font, g.tfs = s.font(res.Key("Font").Key(args[0].name)), args[1].num
+				g.font, g.tfs = s.font(s.c.key(s.c.key(res, "Font"), args[0].name)), args[1].num
 			}
 		case "Td", "TD":
 			if v, ok := nums(args, 2); ok {
@@ -915,8 +922,8 @@ func (s *occScanner) run(content []byte, res pdf.Value, g gstate, depth int) err
 			if len(args) != 1 || args[0].kind != tName {
 				break
 			}
-			x := res.Key("XObject").Key(args[0].name)
-			switch x.Key("Subtype").Name() {
+			x := s.c.key(s.c.key(res, "XObject"), args[0].name)
+			switch s.c.key(x, "Subtype").Name() {
 			case "Image":
 				if err := s.unitSquare(g.ctm); err != nil {
 					return err
@@ -929,11 +936,11 @@ func (s *occScanner) run(content []byte, res pdf.Value, g gstate, depth int) err
 					return fmt.Errorf("%w: form depth", errUnscannable)
 				}
 				fm := identity
-				if m := x.Key("Matrix"); m.Kind() == pdf.Array && m.Len() == 6 {
+				if m := s.c.key(x, "Matrix"); m.Kind() == pdf.Array && m.Len() == 6 {
 					var v matrix
 					ok := true
 					for i := range 6 {
-						v[i], ok = number(m.Index(i))
+						v[i], ok = number(s.c.index(m, i))
 						if !ok {
 							break
 						}
@@ -946,7 +953,7 @@ func (s *occScanner) run(content []byte, res pdf.Value, g gstate, depth int) err
 				if !ctm.finite() {
 					return fmt.Errorf("%w: form matrix", errUnscannable)
 				}
-				fres := x.Key("Resources")
+				fres := s.c.key(x, "Resources")
 				if fres.Kind() != pdf.Dict {
 					fres = res
 				}
@@ -1111,21 +1118,21 @@ func (s *occScanner) annots(a pdf.Value) error {
 		return fmt.Errorf("%w: annotations", errUnscannable)
 	}
 	for i := range a.Len() {
-		an := a.Index(i)
-		if an.Kind() != pdf.Dict || an.Key("Subtype").Name() == "Popup" {
+		an := s.c.index(a, i)
+		if an.Kind() != pdf.Dict || s.c.key(an, "Subtype").Name() == "Popup" {
 			continue
 		}
-		if f := an.Key("F"); f.Kind() == pdf.Integer && f.Int64()&(2|32) != 0 {
+		if f := s.c.key(an, "F"); f.Kind() == pdf.Integer && f.Int64()&(2|32) != 0 {
 			continue
 		}
-		r := an.Key("Rect")
+		r := s.c.key(an, "Rect")
 		if r.Kind() != pdf.Array || r.Len() != 4 {
 			continue
 		}
 		var v [4]float64
 		ok := true
 		for j := range 4 {
-			if v[j], ok = number(r.Index(j)); !ok {
+			if v[j], ok = number(s.c.index(r, j)); !ok {
 				break
 			}
 		}

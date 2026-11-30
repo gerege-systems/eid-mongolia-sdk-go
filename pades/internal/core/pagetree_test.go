@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/gerege-systems/pdf"
 )
 
 // Page-tree walk bound (walkPages, APPEARANCE_SPEC §1): depth ≤ 32 alone let a node listed as its own kid, a cycle, or
@@ -153,31 +151,41 @@ func TestPageTreeBalanced(t *testing.T) {
 	}
 }
 
-// TestPageTreeInlineKids — the walk descends into a direct (inline) /Pages kid, and a direct /Page is reached with the
-// reference of the object that holds it (the native SDKs return the same "owner" reference).
-func TestPageTreeInlineKids(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		doc  []byte
-		id   uint32
-	}{
-		{"inline /Pages kid", pageTreePDF("<< /Type /Pages /Kids [<< /Type /Pages /Kids [3 0 R] >>] /Count 1 >>",
-			"<< /Type /Page /Parent 2 0 R "+letter+" >>"), 3},
-		{"inline /Page kid", pageTreePDF("<< /Type /Pages /Kids [<< /Type /Page " + letter + " >>] /Count 1 >>"), 2},
+// TestPageTreeInlineKidsRejected — a direct (inline) /Page or /Pages kid is PDF_INVALID in every walker (ISO 32000-1
+// §7.7.3.2: kids are indirect). A direct /Page has no object number of its own: the widget's page revision would be
+// written over the object holding it (the /Pages node), dropping its other kids. A walk rejects the kid when it reaches
+// it (here first in /Kids order). Other direct kids are ignored as before.
+func TestPageTreeInlineKidsRejected(t *testing.T) {
+	inline := func(err error) bool {
+		return errors.Is(err, ErrPDF) && !errors.Is(err, ErrAppearance) && strings.Contains(err.Error(), "inline")
+	}
+	for name, doc := range map[string][]byte{
+		"inline /Pages kid": pageTreePDF("<< /Type /Pages /Kids [<< /Type /Pages /Kids [3 0 R] >>] /Count 1 >>",
+			"<< /Type /Page /Parent 2 0 R "+letter+" >>"),
+		"inline /Page kid": pageTreePDF("<< /Type /Pages /Kids [<< /Type /Page "+letter+" >> 3 0 R] /Count 2 >>",
+			"<< /Type /Page /Parent 2 0 R "+letter+" >>"),
 	} {
-		inc, err := openIncremental(tc.doc)
-		if err != nil {
-			t.Fatal(err)
+		if n, err := PageCount(doc); !inline(err) {
+			t.Errorf("%s: PageCount %d %v", name, n, err)
 		}
-		for _, f := range []func() (pdf.Value, bool, error){
-			func() (pdf.Value, bool, error) { return nthPage(inc.cache, inc.root().Key("Pages"), 1) },
-			func() (pdf.Value, bool, error) { return firstPage(inc.cache, inc.root().Key("Pages")) },
-		} {
-			p, ok, err := f()
-			ptr := p.GetPtr()
-			if !ok || err != nil || ptr.GetID() != tc.id {
-				t.Errorf("%s: ok %v err %v id %d", tc.name, ok, err, ptr.GetID())
-			}
+		if _, _, err := DefaultStampPage(doc, ""); !inline(err) {
+			t.Errorf("%s: DefaultStampPage %v", name, err)
 		}
+		if _, err := SuggestVisible(doc, "", 1, 1000, 1000, 10000, 5000, false); !inline(err) {
+			t.Errorf("%s: SuggestVisible %v", name, err)
+		}
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		if _, err := PrepareSignature(doc, now, "A B"); !inline(err) {
+			t.Errorf("%s: PrepareSignature %v", name, err)
+		}
+		vis := Visible{Page: 1, X: 1000, Y: 1000, W: 22000, H: 6400, Name: "A B", Lang: "mn", Date: "2026-12-01 20:00 (+08)"}
+		if _, err := PrepareSignatureVisible(doc, now, "A B", "", vis); !inline(err) {
+			t.Errorf("%s: PrepareSignatureVisible %v", name, err)
+		}
+	}
+	// A direct kid that is not a /Page or /Pages (null, a number, an untyped dictionary) is skipped, as before.
+	other := pageTreePDF("<< /Type /Pages /Kids [null 7 << /Foo 1 >> 3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R "+letter+" >>")
+	if n, err := PageCount(other); n != 1 || err != nil {
+		t.Errorf("other direct kids: %d %v", n, err)
 	}
 }

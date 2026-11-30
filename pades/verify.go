@@ -1,7 +1,6 @@
 package pades
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/gerege-systems/pdf"
 
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/validate"
 )
 
@@ -62,21 +62,28 @@ func Verify(doc []byte, o VerifyOptions) (*Report, error) {
 
 // docIDFromPage — баталгаажуулалтын хуудасны холбоос (`<pageVerifyURL><uuid>`)-оос docID; олдохгүй бол "".
 func docIDFromPage(doc []byte) (id string) {
+	return docIDFromPageIn(newPDFDoc(doc, nil))
+}
+
+// docIDFromPageIn — docIDFromPage over the operation's pdfDoc. A work limit reached here also ends in "" — the
+// operation then fails on its budget (pdfwork.Budget.Exceeded).
+func docIDFromPageIn(d *pdfDoc) (id string) {
 	defer func() {
 		if recover() != nil {
 			id = ""
 		}
 	}()
-	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	r, err := d.reader()
 	if err != nil {
 		return ""
 	}
+	c := d.c
 	for _, x := range r.Xref() {
-		v := r.Resolve(x.Ptr(), x.Ptr())
-		if v.Kind() != pdf.Dict || v.Key("Subtype").Name() != "Link" {
+		v := c.Entry(r, x.Ptr())
+		if v.Kind() != pdf.Dict || c.Key(v, "Subtype").Name() != "Link" {
 			continue
 		}
-		u := v.Key("A").Key("URI").RawString()
+		u := c.Key(c.Key(v, "A"), "URI").RawString()
 		if rest, ok := strings.CutPrefix(u, pageVerifyURL); ok && uuidRe.MatchString(rest) {
 			return rest
 		}
@@ -102,6 +109,11 @@ const stampMarkerMax = 128
 // алгасна — үр дүн xref-ийн дарааллаас үл хамаарна. Энэ нь docId сонгох санамж л — нотолгоо биш: зөв эсэхийг validator
 // (Complete-ийн self-validation) батална.
 func docIDFromStamps(doc []byte, seals map[uint32]int) (id string, err error) {
+	return docIDFromStampsIn(newPDFDoc(doc, nil), seals)
+}
+
+// docIDFromStampsIn — docIDFromStamps over the operation's pdfDoc.
+func docIDFromStampsIn(d *pdfDoc, seals map[uint32]int) (id string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			id, err = "", fmt.Errorf("PDF задлах: %v", r)
@@ -110,16 +122,17 @@ func docIDFromStamps(doc []byte, seals map[uint32]int) (id string, err error) {
 	if len(seals) == 0 {
 		return "", nil
 	}
-	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	r, err := d.reader()
 	if err != nil {
 		return "", err
 	}
+	c := d.c
 	xr := r.Xref()
 	// (1) Тоолох: e-Seal гарын үсэг → widget-ийн тоо ба эхний widget-ийн xref индекс.
 	widgets, first := map[uint32]int{}, map[uint32]int{}
 	for i := range xr {
 		xp := xr[i].Ptr()
-		v, ok := lenient(func() pdf.Value { return r.Resolve(xp, xp) })
+		v, ok := lenient(func() pdf.Value { return c.Entry(r, xp) })
 		if !ok || v.Kind() != pdf.Dict {
 			continue
 		}
@@ -133,7 +146,7 @@ func docIDFromStamps(doc []byte, seals map[uint32]int) (id string, err error) {
 		if _, isSeal := seals[obj]; !isSeal || int(obj) >= len(xr) || xr[obj].Ptr() != sp {
 			continue
 		}
-		if ft, ok := lenient(func() string { return v.Key("FT").Name() }); !ok || ft != "Sig" {
+		if ft, ok := lenient(func() string { return c.Key(v, "FT").Name() }); !ok || ft != "Sig" {
 			continue
 		}
 		if widgets[obj]++; widgets[obj] == 1 {
@@ -146,7 +159,7 @@ func docIDFromStamps(doc []byte, seals map[uint32]int) (id string, err error) {
 		if n != 1 {
 			continue
 		}
-		docID, end := readStamp(r, xr[first[obj]].Ptr(), xr[obj].Ptr(), seals[obj])
+		docID, end := readStamp(r, c, xr[first[obj]].Ptr(), xr[obj].Ptr(), seals[obj])
 		if docID == "" || end < 0 {
 			continue
 		}
@@ -159,20 +172,20 @@ func docIDFromStamps(doc []byte, seals map[uint32]int) (id string, err error) {
 
 // readStamp — ганц widget-тэй e-Seal гарын үсгийн (sig) дардасны маркерын docId ба ByteRange[2]+[3] (буруу бол -1).
 // Уншилтын алдаа panic хэвээр (docIDFromStamps-ийн recover → PDF_INVALID).
-func readStamp(r *pdf.Reader, widget, sig any, rev int) (docID string, end int64) {
-	w, s := r.Resolve(pdf.Value{}.GetPtr(), widget), r.Resolve(pdf.Value{}.GetPtr(), sig)
+func readStamp(r *pdf.Reader, c *pdfwork.Cache, widget, sig any, rev int) (docID string, end int64) {
+	w, s := c.Entry(r, widget), c.Entry(r, sig)
 	end = -1
-	if br := s.Key("ByteRange"); br.Len() == 4 && br.Index(2).Kind() == pdf.Integer && br.Index(3).Kind() == pdf.Integer {
-		end = br.Index(2).Int64() + br.Index(3).Int64() // precheck #8: 0 ≤ b, c ≤ len(doc)
+	if br := c.Key(s, "ByteRange"); br.Len() == 4 && c.Index(br, 2).Kind() == pdf.Integer && c.Index(br, 3).Kind() == pdf.Integer {
+		end = c.Index(br, 2).Int64() + c.Index(br, 3).Int64() // precheck #8: 0 ≤ b, c ≤ len(doc)
 	}
-	ap := w.Key("AP")
-	n := ap.Key("N")
+	ap := c.Key(w, "AP")
+	n := c.Key(ap, "N")
 	if ap.Kind() != pdf.Dict || n.Kind() != pdf.Stream {
 		return "", end
 	}
 	// /Filter: алга эсвэл ШУУД null л (validator-ийн pdfDict ч шууд null-ийг «алга» гэж үзнэ); шууд бус лавлагааны
 	// утга нь заасан объектын ptr-тэй (resolve), шууд утга нь stream-ийн өөрийн ptr-тэй.
-	if f := n.Key("Filter"); !f.IsNull() || f.GetPtr() != n.GetPtr() {
+	if f := c.Key(n, "Filter"); !f.IsNull() || f.GetPtr() != n.GetPtr() {
 		return "", end
 	}
 	head, _ := io.ReadAll(io.LimitReader(n.Reader(), stampMarkerMax))
@@ -185,7 +198,8 @@ func readStamp(r *pdf.Reader, widget, sig any, rev int) (docID string, end int64
 // lenient — §6.6 алхам 2.2-ийн нэр дэвшигчээс ГАДУУРХ уншилт: уншигдахгүй объект (panic) → ok=false (алгасна).
 func lenient[T any](f func() T) (v T, ok bool) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			pdfwork.Rethrow(r) // a work limit ends the step (docIDFromStamps → PDF_INVALID)
 			var zero T
 			v, ok = zero, false
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/gerege-systems/pdf"
 
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/assets"
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/qr"
 )
 
@@ -460,12 +461,17 @@ func pageCount(inc *incremental) (n int, err error) {
 // `/A << /S /URI /URI verifyURI >>` (verifyURI = "https://ca.eidmongolia.mn/verify/" + docId, байт-ижил) annotation-тай
 // хуудас. Бүх хуудас verify бол n. Хуудсыг уншиж чадахгүй бол агуулгын хуудас гэж үзнэ.
 func DefaultStampPage(doc []byte, verifyURI string) (page, n int, err error) {
+	return Op{}.DefaultStampPage(doc, verifyURI)
+}
+
+// DefaultStampPage — DefaultStampPage charged to o's budget.
+func (o Op) DefaultStampPage(doc []byte, verifyURI string) (page, n int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			page, n, err = 0, 0, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	inc, err := openIncremental(doc)
+	inc, err := openIncrementalB(doc, o.budget())
 	if err != nil {
 		return 0, 0, err
 	}
@@ -496,7 +502,7 @@ const maxVerifyAnnots = 10000
 
 // isVerifyPage — хуудсын /Annots-д verifyURI руу заасан Link байгаа эсэх (PLACEMENT_SPEC §1a). Уншиж чадахгүй → false.
 // Объектыг үйлдлийн objCache-аар уншина; нэг үйлдлийн бүх хуудсаар уншсан /Annots-ийн элемент > maxVerifyScanAnnots →
-// limitError (ErrPDF).
+// pdfwork.LimitError (ErrPDF).
 func isVerifyPage(c *objCache, page pdf.Value, verifyURI string) (ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -510,7 +516,7 @@ func isVerifyPage(c *objCache, page pdf.Value, verifyURI string) (ok bool) {
 	}
 	for i := range min(annots.Len(), maxVerifyAnnots) {
 		if c.annots++; c.annots > maxVerifyScanAnnots {
-			panic(&limitError{fmt.Sprintf("verify хуудасны хайлт > %d annotation", maxVerifyScanAnnots)})
+			panic(&pdfwork.LimitError{What: fmt.Sprintf("verify хуудасны хайлт > %d annotation", maxVerifyScanAnnots)})
 		}
 		a := c.index(annots, i)
 		if a.Kind() != pdf.Dict || c.key(a, "Subtype").Name() != "Link" {

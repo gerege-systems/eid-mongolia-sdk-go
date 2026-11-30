@@ -25,12 +25,17 @@ type Suggestion struct {
 // anything. page 0 = DefaultStampPage(doc, verifyURI) (verifyURI "" = no verify pages to skip → the last page); x, y,
 // w, h in h100. The rect must lie inside the page (ErrAppearance otherwise), exactly as for Prepare.
 func SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bool) (s Suggestion, err error) {
+	return Op{}.SuggestVisible(doc, verifyURI, page, x, y, w, h, exact)
+}
+
+// SuggestVisible — SuggestVisible charged to o's budget.
+func (o Op) SuggestVisible(doc []byte, verifyURI string, page, x, y, w, h int, exact bool) (s Suggestion, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			s, err = Suggestion{}, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	inc, err := openIncremental(doc)
+	inc, err := openIncrementalB(doc, o.budget())
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -71,7 +76,7 @@ func suggestVisible(inc *incremental, verifyURI string, page, x, y, w, h int, ex
 	if _, err := VisibleRect(box, rot, x, y, w, h); err != nil {
 		return Suggestion{}, err
 	}
-	s.Placement = PlaceOnPage(pages[page-1], box, rot, x, y, w, h, exact)
+	s.Placement = placeOnPage(c, pages[page-1], box, rot, x, y, w, h, exact)
 	return s, nil
 }
 
@@ -96,13 +101,15 @@ const maxPageTreeNodes = 1 + 33*(1<<16+1)
 // returns false to end the walk. Nodes are not deduplicated: an object listed twice is entered twice (the same /Page
 // listed twice is two pages, as before). Every entered node — the root and each /Kids element, whatever its type,
 // including those past the depth limit — counts; entering the node after the maxPageTreeNodes-th → ErrPDF. Every tree
-// within the budget gives the same pages as the unbounded walk.
-// Nodes are read through the operation's objCache (each object parsed once).
+// within the budget gives the same pages as the unbounded walk. A /Kids element that is a direct (inline) dictionary
+// of /Type /Page or /Pages → ErrPDF (ISO 32000-1 §7.7.3.2: kids are indirect; a direct page has no object number of
+// its own, so the widget's page revision would overwrite the object holding it). Nodes are read through the
+// operation's objCache (each object parsed once).
 func walkPages(c *objCache, root pdf.Value, page func(pdf.Value) bool) error {
 	visits := 0
 	done := false
-	var walk func(v pdf.Value, depth int) error
-	walk = func(v pdf.Value, depth int) error {
+	var walk func(v pdf.Value, depth int, direct bool) error
+	walk = func(v pdf.Value, depth int, direct bool) error {
 		if visits++; visits > maxPageTreeNodes {
 			return fmt.Errorf("%w: /Pages мод %d-аас олон зангилаатай (давталт эсвэл хэт олон удаа заасан дэд мод)",
 				ErrPDF, maxPageTreeNodes)
@@ -110,18 +117,22 @@ func walkPages(c *objCache, root pdf.Value, page func(pdf.Value) bool) error {
 		if depth > maxSerializeDepth {
 			return nil
 		}
-		switch c.key(v, "Type").Name() {
+		t := c.key(v, "Type").Name()
+		if direct && (t == "Page" || t == "Pages") {
+			return fmt.Errorf("%w: /Kids-ийн шууд (inline) /%s — хүүхэд шууд бус лавлагаа байх ёстой", ErrPDF, t)
+		}
+		switch t {
 		case "Page":
 			done = !page(v)
 		case "Pages":
 			kids := c.key(v, "Kids")
 			for i := 0; i < kids.Len() && !done; i++ {
-				if err := walk(c.index(kids, i), depth+1); err != nil {
+				if err := walk(c.index(kids, i), depth+1, !c.isRef(kids, i)); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	return walk(root, 0)
+	return walk(root, 0, false)
 }
