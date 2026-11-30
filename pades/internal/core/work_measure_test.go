@@ -17,7 +17,13 @@ func TestWorkMeasureContract(t *testing.T) {
 		t.Skip("measurement: go test -v")
 	}
 	measure := func(name string, f func(b *pdfwork.Budget) error) {
+		legit := strings.HasPrefix(name, "legit")
 		b := pdfwork.NewBudget()
+		defer func() {
+			if legit && (b.Plain > b.PlainMax/4 || b.Stm > b.StmMax/4) {
+				t.Errorf("%s: less than 4× headroom (plain %d, stm %d)", name, b.Plain, b.Stm)
+			}
+		}()
 		start := time.Now()
 		err := func() (err error) {
 			defer func() {

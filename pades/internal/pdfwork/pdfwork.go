@@ -23,17 +23,25 @@ import (
 
 // Default limits per SDK operation (one Budget shared by every reader of that operation).
 //
-// MaxPlain — bytes the library reads from the documents (each read's full length: the library reads to the next
-// 4 KiB boundary of the file, so a small object costs up to 4 KiB) plus each object-stream lookup's header (the
-// pairs it may lex). A legitimate operation reads each object about once (the passes over all objects share one
-// cache): input size + ~2 KiB per object outside object streams.
+// MaxPlain — bytes the library reads from the documents plus each object-stream lookup's header (the pairs it may
+// lex). Once a reader is open, every read is cut to readQuantum bytes (a short read the library's buffer and stream
+// readers handle), so what is charged follows what the lexer consumes: an object costs its size rounded up to 64
+// bytes, however the file is laid out. A legitimate operation reads each object about once (the passes over all
+// objects share one cache).
 //
 // MaxStm — decoded object-stream bytes: each member lookup is charged its container's whole decoded length (the
 // library inflates up to the member). One pass over every member is bounded by validate.CheckStructure's object-stream
 // work (Σ header pairs × decoded length); the page walk adds pages × decoded length.
+//
+// Measured on the CI runner (TestWorkMeasureContract): re-lexing 1-byte tokens runs at ~57 ns per charged byte, a
+// member lookup in a 32 MiB-decoded stream at ~6.4 ns per charged decoded byte — so a hostile input that drives an
+// operation to both limits costs ~3.7 s + ~3.4 s. Legitimate large inputs (a 9 MB classic document with 9 000 pages
+// read whole, a 1 500-page tagged document in object streams, a page with 5 000 text runs over fonts in a 1 MiB
+// object stream) stay below a quarter of each limit. An input whose one pass over every object-stream member costs
+// more than MaxStm (CheckStructure allows up to 2^30) is refused.
 const (
-	MaxPlain = 256 << 20
-	MaxStm   = 2 << 30
+	MaxPlain = 64 << 20
+	MaxStm   = 512 << 20
 )
 
 // Budget — the work one SDK operation may do; shared by all its readers. Plain and Stm are what was charged.
@@ -146,7 +154,16 @@ func (w *reader) attach(r *pdf.Reader) error {
 	return nil
 }
 
+// readQuantum — the most bytes one read returns once the reader is open.
+const readQuantum = 64
+
+// ReadAt — the library's read, cut to readQuantum once the reader is open (n < len(p) with a nil error: the library
+// reads through io.SectionReader, its buffer and bufio/zlib, all of which take short reads; NewReader's own direct
+// ReadAt calls come before attach and get full reads).
 func (w *reader) ReadAt(p []byte, off int64) (int, error) {
+	if w.rdr != nil && len(p) > readQuantum {
+		p = p[:readQuantum]
+	}
 	w.b.plain(int64(len(p)))
 	if id, ok := w.stmAt[off]; ok && w.rdr != nil && !w.measuring {
 		s := w.stm[id]

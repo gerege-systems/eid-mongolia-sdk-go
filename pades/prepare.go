@@ -191,7 +191,7 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 	// over doc (pd); the core calls share the budget (op).
 	budget := pdfwork.NewBudget()
 	pd, op := newPDFDoc(doc, budget), core.Op{Budget: budget}
-	newDoc, revIndex, seals, err := precheckIn(pd, append(eidcrypto.Issuers(), chain[0]))
+	newDoc, revIndex, seals, err := precheck(pd, append(eidcrypto.Issuers(), chain[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +232,7 @@ func Prepare(doc []byte, o PrepareOptions) (*Prepared, error) {
 	if o.Appearance == nil {
 		prep, err = op.PrepareSignatureWithReason(base, now, name, o.Reason)
 	} else {
-		if vis, err = visibleSpecOp(op, doc, o, name, now, docID, revIndex, seal, drawsQR); err != nil {
+		if vis, err = visibleSpec(op, doc, o, name, now, docID, revIndex, seal, drawsQR); err != nil {
 			return nil, err
 		}
 		// vis.Page counts the input's pages; a verify page added in front shifts them by one in base (§1b).
@@ -340,12 +340,8 @@ func resolveDocIDIn(d *pdfDoc, newDoc bool, seals map[uint32]int, given string) 
 // үсэг зурагчийн гэрчилгээ e-Seal) бол тамганы дардас (APPEARANCE_SPEC.md §6): qr бол QR-тэй (§6.5), эс бөгөөс URL-гүй
 // (§6.2). qr бол docId заавал (гарын үсэгтэй баримтад verify хуудас, маркертай дардас, opts.docId-ийн аль нь ч алга →
 // REQUEST_INVALID, v0.30.0-тэй ижил).
-func visibleSpec(doc []byte, o PrepareOptions, name string, now time.Time, docID string, revIndex int, seal, qr bool) (core.Visible, error) {
-	return visibleSpecOp(core.Op{}, doc, o, name, now, docID, revIndex, seal, qr)
-}
-
-// visibleSpecOp — visibleSpec charged to op's budget.
-func visibleSpecOp(op core.Op, doc []byte, o PrepareOptions, name string, now time.Time, docID string, revIndex int, seal, qr bool) (core.Visible, error) {
+// op — the operation's core calls (shared work budget).
+func visibleSpec(op core.Op, doc []byte, o PrepareOptions, name string, now time.Time, docID string, revIndex int, seal, qr bool) (core.Visible, error) {
 	a := o.Appearance
 	if docID == "" && qr {
 		return core.Visible{}, newErr(CodeRequestInvalid, "appearance: docId заавал (баримтад verify хуудас, QR дардас алга)", nil)

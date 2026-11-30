@@ -6,8 +6,12 @@
   self-referencing `/Parent`; 100 000 dictionaries `/ByteRange 5 0 R` naming one large object in Prepare's signature
   scan and in ValidatePDF). Every reader the SDK builds over a document now goes through `pades/internal/pdfwork`: its
   reads are charged to one budget per SDK operation (Prepare, SuggestPlacement, Complete's DSS revision, ValidatePDF):
-  bytes read plus each object-stream lookup's header (`MaxPlain`) and each lookup's whole decoded stream (`MaxStm`) —
-  past either, `PDF_INVALID`. The container is recognised by its xref offset, so whitespace or comments before
+  bytes read — reads are cut to 64 bytes so the charge follows what the lexer consumes — plus each object-stream
+  lookup's header (`MaxPlain` 64 MiB) and each lookup's whole decoded stream (`MaxStm` 512 MiB); past either,
+  `PDF_INVALID`. Measured on the CI runner: ~57 ns per charged byte for 1-byte tokens, ~6.4 ns per charged decoded
+  byte, so a hostile input at both limits costs ~3.7 s + ~3.4 s instead of hours; legitimate large inputs use less
+  than a quarter of each (`work_measure_test.go`). Behaviour change: a document whose one pass over every
+  object-stream member costs more than 512 MiB of decoding (CheckStructure allows up to 1 GiB) is refused. The container is recognised by its xref offset, so whitespace or comments before
   `N G obj` do not evade the charge. Everything that touches objects repeatedly reads them through a per-reader cache
   (each indirect object resolved once): the page walk, page geometry, the verify-page scan, the content scan's font and
   XObject lookups, serialize, and the pades-level passes (signature scan, docId rules), which share one reader.

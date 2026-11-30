@@ -21,12 +21,8 @@ import (
 // precheck — PRECHECKS.md-ийн «хөнгөн» шалгуур (validator-гүй; native SDK-ууд яг ижлээр давтана). Буцаах: шинэ баримт
 // эсэх (гарын үсгийн объект алга), энэ гарын үсгийн revIndex, шалгасан e-Seal гарын үсгүүд (Sig толины объектын дугаар →
 // байрлал; APPEARANCE_SPEC.md §6.6 docIdFromStamps). issuers — eID олгогч CA (04/05 + signer-ийн олгогч).
-func precheck(doc []byte, issuers []*x509.Certificate) (newDoc bool, revIndex int, seals map[uint32]int, err error) {
-	return precheckIn(newPDFDoc(doc, nil), issuers)
-}
-
-// precheckIn — precheck over the operation's pdfDoc.
-func precheckIn(d *pdfDoc, issuers []*x509.Certificate) (newDoc bool, revIndex int, seals map[uint32]int, err error) {
+// d — the operation's pdfDoc (one reader, cache and budget for all its passes).
+func precheck(d *pdfDoc, issuers []*x509.Certificate) (newDoc bool, revIndex int, seals map[uint32]int, err error) {
 	doc := d.doc
 	if encrypted(doc) {
 		return false, 0, nil, newErr(CodePDFEncrypted, "шифрлэгдсэн PDF дэмжигдэхгүй", nil)
