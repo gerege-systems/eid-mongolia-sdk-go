@@ -26,7 +26,8 @@ must do" line each; every earlier report is unchanged.
   delegated responder without nocheck, or whose TSA certificate has no revocation evidence, are now `indeterminate`
   (`revocation_unavailable`); a revoked TSA makes the timestamp untrusted. Documents produced by eID clients (TSA
   evidence in the DSS) are unaffected.
-- Checked: PR CI — `go vet`, `go test -race ./...` (new `TestCRLScopeOf`, `TestCRLRevokedIn`, `TestOCSPResponderOK`,
-  `TestValidatePDFTSARevocation`, `TestObjStmWorkBoundary`, `TestObjStmWorkRealisticLarge` (1500-page tagged document
-  built in the test), `TestValidateGolden` v16), staticcheck, govulncheck, fuzz; corpus v16 generated with `-update` in
-  CI (no local runs).
+- Checked (CI only, no local runs): `go vet`, `go test -race ./...` — new `TestCRLScopeOf`, `TestCRLRevokedIn`,
+  `TestOCSPResponderOK`, `TestValidatePDFTSARevocation`, `TestObjStmWorkBoundary` (both bounds; reader timings without
+  `-race`), `TestObjStmWorkRealisticLarge` (1 500-page tagged document built in the test; end-to-end without `-race`),
+  `TestValidateGolden` v16 — staticcheck, govulncheck, fuzz. Corpus v16 was generated with `-update` in a temporary CI
+  job; all 80 earlier reports and inputs are byte-identical.
