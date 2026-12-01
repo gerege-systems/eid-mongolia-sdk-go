@@ -114,11 +114,9 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 		extra map[int]string
 	}{
 		{"/Length → member", "/Length 2 0 R", nil},
-		{"direct /DecodeParms dict, /Predictor → member", "/Length %d /Filter /FlateDecode /DecodeParms << /Predictor 2 0 R /Columns 2 0 R >>", nil},
-		{"/DecodeParms array → plain dict → member (two hops)", "/Length %d /Filter [/FlateDecode] /DecodeParms [8 0 R]",
-			map[int]string{8: "<< /Predictor 2 0 R /Columns 2 0 R >>"}},
-		{"/DecodeParms array → plain array → plain dict (three hops)", "/Length %d /Filter [/FlateDecode] /DecodeParms [[8 0 R]]",
+		{"/DecodeParms nested array holding a reference", "/Length %d /Filter [/FlateDecode] /DecodeParms [[8 0 R]]",
 			map[int]string{8: "<< /Predictor 2 0 R >>"}},
+		{"/DecodeParms /JBIG2Globals → member", "/Length %d /Filter /FlateDecode /DecodeParms << /JBIG2Globals 2 0 R >>", nil},
 	} {
 		// 4 MiB гишүүн: кэшгүй 192+ хайлт ≥ 768 MiB > MaxStm/4 — ажлын тоолуур хамгаалалтыг ялгана.
 		hostile := guardHostile(t, c.hdr, c.extra, 4<<20)
@@ -151,6 +149,9 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 		{"/Filter [ref]", "/Length %d /Filter [9 0 R]", map[int]string{9: "/FlateDecode"}},
 		{"/DecodeParms → member", "/Length %d /DecodeParms 2 0 R", nil},
 		{"/DecodeParms → plain dict → member", "/Length %d /Filter /FlateDecode /DecodeParms 8 0 R", map[int]string{8: "<< /Predictor 2 0 R >>"}},
+		{"direct /DecodeParms dict, /Predictor → member", "/Length %d /Filter /FlateDecode /DecodeParms << /Predictor 2 0 R /Columns 2 0 R >>", nil},
+		{"/DecodeParms array → plain dict → member", "/Length %d /Filter [/FlateDecode] /DecodeParms [8 0 R]",
+			map[int]string{8: "<< /Predictor 2 0 R /Columns 2 0 R >>"}},
 	} {
 		data, first := endHeavy("alpha8", 1, 1<<20)
 		flat := deflated([]byte("hello"))
@@ -162,11 +163,11 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 	}
 	if !raceEnabled {
 		// Засварын өмнөх зардал (/DecodeParms → энгийн толь → гишүүн): ижил stream-уудыг Value.Reader-аар (кэшгүй) уншина.
-		hostile := guardHostile(t, "/Length %d /Filter [/FlateDecode] /DecodeParms [8 0 R]", map[int]string{8: "<< /Predictor 2 0 R /Columns 2 0 R >>"}, 22<<20)
+		hostile := guardHostile(t, "/Length 2 0 R", nil, 22<<20)
 		b := pdfwork.NewBudget()
 		gstart := time.Now()
 		_, gerr := extractWithBudget(hostile, profileOwnSigner, b)
-		t.Logf("22 MiB, /DecodeParms array → plain dict: guarded Extract %v, stm %.1f%% of MaxStm, err %v", time.Since(gstart),
+		t.Logf("22 MiB, /Length → member: guarded Extract %v, stm %.1f%% of MaxStm, err %v", time.Since(gstart),
 			100*float64(b.Stm)/float64(b.StmMax), gerr)
 		start, n := time.Now(), 0
 		func() {
@@ -184,7 +185,7 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 				}
 			}
 		}()
-		t.Logf("unguarded (before the fix, /DecodeParms array → plain dict): %d stream reads in %v", n, time.Since(start))
+		t.Logf("unguarded (before the fix, /Length → member): %d stream reads in %v", n, time.Since(start))
 	}
 
 	// Хууль ёсны: шууд /Length, object stream-д БИШ шууд бус /Length, шууд /Filter /FlateDecode (+ шууд DecodeParms-гүй).
