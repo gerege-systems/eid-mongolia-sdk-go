@@ -1,5 +1,70 @@
 # Changelog
 
+## v0.33.0 — 2026-12-01
+
+Minor release: stricter PDF signature validation and PDF structure checks; no API change. Documents produced by the CA
+and the eID clients validate as before. Some other documents are now rejected with `PDF_INVALID`, or reported
+differently, as listed below. The validate conformance corpus is now version 16 (`pades/testdata/validate`, 112 cases;
+all earlier cases unchanged).
+
+### Changed verdicts (`ValidatePDF`, `Complete`'s self-check)
+
+- **CRL scope:** a CRL counts only when it covers the certificate (RFC 5280 §6.3.3).
+  - The issuer must have `cRLSign`.
+  - Issuing Distribution Point: user-only, CA-only and attribute-only scopes are respected; a distributionPoint name
+    must match the certificate's CRL distribution points; indirect CRLs are not used.
+  - A CRL or entry with an unknown critical extension is not used.
+  - Delta CRLs, `onlySomeReasons`, and distribution points limited to some reasons can show `revoked`, never `good`.
+- **Delegated OCSP responders:** a response signed by a delegated responder counts only when that responder is issued by
+  the certificate's issuer, carries `id-kp-OCSPSigning` and `id-pkix-ocsp-nocheck`, and is valid at the response's
+  producedAt. Otherwise the response is ignored, and the result may be `revocation_unavailable`.
+- **TSA revocation:** the timestamp authority's certificate is now checked like the signer's, at the timestamp time.
+  - Revoked after the timestamp with reason affiliationChanged, superseded or cessationOfOperation: the timestamp stays
+    valid.
+  - Revoked at or before the timestamp, or with any other reason or none: the timestamp is not trusted
+    (`timestamp_invalid`).
+  - Status unknown: `revocation_unavailable`.
+- **OCSP `unknown`:** an online OCSP answer `unknown` is treated as no answer. The CRL and then the document's DSS are
+  used, for the signer, CA and TSA certificates alike.
+- **DSS streams the PDF reader cannot read safely are skipped:** a DSS entry is treated as absent evidence (the result
+  may be `revocation_unavailable` or LTV incomplete) when its stream dictionary:
+  - has `/Length`, `/Filter` or `/DecodeParms` pointing into an object stream;
+  - has `/Filter` or `/DecodeParms` holding an indirect reference;
+  - uses a decode predictor;
+  - or has an indirect `/Length` object larger than 4 KiB.
+
+  This is stricter than ISO 32000 allows, and deliberately so. The same rule makes `Prepare` refuse such a seal stamp
+  stream, as it already refused an unreadable one.
+
+### Newly rejected documents (`PDF_INVALID`; `Prepare`, `SealPDF`, `SuggestPlacement`, `Complete`, `ValidatePDF`)
+
+- **Object streams:**
+  - the sum of (header pairs)² over all object streams above 2^25 (one object stream may hold at most 5 792 members;
+    before, about 9 070);
+  - decode work above 2^33 (bytes decoded to reach each member, plus 32 × compressed bytes);
+  - the existing pass bound, Σ pairs × length ≤ 2^30, is unchanged;
+  - a `/Type /ObjStm` stream referenced by the xref that has `/Extends`.
+- **Predictor parameters:** a `/DecodeParms` `/Columns` that is not a direct integer in 1…2^20 (1…64 for xref streams),
+  or a reference in `/Predictor`, `/Columns` or a `/DecodeParms` array element, in any stream. Before, a value such as
+  10^11 could exhaust memory and end the process.
+
+### Known limit
+
+A single very large document is rejected until the PDF library decodes each object stream once and indexes its members.
+This applies to a tagged document whose more than about 55 000 elements are in object streams of 200 members, as
+written by some PDF libraries. Such a document now gets `PDF_INVALID`.
+
+### Other SDKs
+
+The TypeScript, .NET and Java SDKs and the native clients have not adopted these rules yet. For documents affected by
+the changes above, their verdicts may differ from this SDK's until their next releases, which will follow
+corpus v16.
+
+### For CA operators
+
+Retire a time-stamping authority certificate with reason superseded (4) or cessationOfOperation (5), or let it expire.
+Revoking it with keyCompromise, unspecified or no reason makes every timestamp it ever issued untrusted.
+
 ## v0.32.2 — 2026-12-01
 
 Patch release: PDF hardening; no API change. Well-formed PDFs and documents produced by the CA behave as before;

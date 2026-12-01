@@ -6884,6 +6884,75 @@
       }
     },
     {
+      "name": "stream-predictor-columns-over-cap",
+      "input": "validate/input/stream-predictor-columns-over-cap.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "stream-predictor-columns-at-cap",
+      "input": "validate/input/stream-predictor-columns-at-cap.pdf",
+      "offline": true,
+      "expect": {
+        "indication": "indeterminate",
+        "signatures": [
+          {
+            "indication": "indeterminate",
+            "problems": [
+              "modified_after_signing"
+            ],
+            "signer_name": "GOLDEN TESTOV",
+            "claimed_name": "GOLDEN TESTOV",
+            "signer_name_source": "certificate",
+            "claimed_time": "2026-10-14T04:00:00Z",
+            "signing_time": "2026-10-14T04:00:01Z",
+            "timestamp": {
+              "time": "2026-10-14T04:00:01Z",
+              "serial": "90B53EF0EBCCE5B417F4A0A36266E4AB85A16394",
+              "tsa": "TEST ONLY Golden TSA",
+              "trusted": true
+            },
+            "covers_whole_document": false,
+            "extended_by_signatures_only": false,
+            "later_signatures": 0,
+            "visible_later_signature": false,
+            "visible": false,
+            "chain_trusted": true,
+            "chain": [
+              "TESTOV GOLDEN",
+              "TEST ONLY Golden eID Mongolia Issuing CA",
+              "TEST ONLY Golden Gerege Issuing CA",
+              "TEST ONLY Golden National Issuing CA",
+              "TEST ONLY Golden National Root CA"
+            ],
+            "certificate": {
+              "common_name": "TESTOV GOLDEN",
+              "subject": "SERIALNUMBER=PNOMN-00000000000,CN=TESTOV GOLDEN,C=MN,2.5.4.4=#1306544553544f56,2.5.4.42=#1306474f4c44454e",
+              "issuer": "CN=TEST ONLY Golden eID Mongolia Issuing CA,C=MN",
+              "serial": "3ED",
+              "not_before": "2026-01-01T00:00:00Z",
+              "not_after": "2030-01-01T00:00:00Z",
+              "usage": "sign",
+              "issued_by_eid": true,
+              "revocation": {
+                "status": "good"
+              }
+            },
+            "civil_id": "00000000000",
+            "key_medium": "unknown",
+            "signature_level": "PAdES-BASELINE-LT",
+            "ltv": {
+              "complete": true,
+              "missing": []
+            },
+            "certificate_level": "ADVANCED"
+          }
+        ]
+      }
+    },
+    {
       "name": "dss-tsa-merge-ocsp-cessation-crl-unspecified",
       "input": "validate/input/dss-tsa-merge-ocsp-cessation-crl-unspecified.pdf",
       "offline": true,
