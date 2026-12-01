@@ -230,6 +230,12 @@ func (w *reader) measure(id int, at int64) (s stmInfo) {
 	if w.refsIntoStream(v.RawData(), 0) {
 		return s
 	}
+	// Зөвхөн шууд /Type /ObjStm, /DecodeParms-гүй агуулагчийг задална (validate.CheckStructure-ийн ObjStm-ийн дүрэмтэй
+	// ижил): /Type-гүй stream-ийг уншигч гишүүн хайлтаар хэзээ ч задлахгүй (panic), харин predictor-ийн /Columns нь
+	// 1+Columns байтын буфер хуваарилна (out-of-memory). Бусад нь 0 гэж хэмжигдэж задлагдахгүй.
+	if !directObjStm(v.RawData()) {
+		return s
+	}
 	if f := reflect.ValueOf(v.RawData()).FieldByName("offset"); f.IsValid() && f.Kind() == reflect.Int64 {
 		if l := v.Key("Length").Int64(); l > 0 && f.Int() >= 0 {
 			s.dataFrom, s.dataTo = f.Int(), f.Int()+l
@@ -241,6 +247,27 @@ func (w *reader) measure(id int, at int64) (s stmInfo) {
 	w.b.stm(max(n, s.cin))
 	s.size = n
 	return s
+}
+
+// directObjStm — raw is a stream whose dictionary has a direct /Type /ObjStm and no /DecodeParms.
+func directObjStm(raw any) bool {
+	rv := reflect.ValueOf(raw)
+	if rv.Kind() != reflect.Struct {
+		return false
+	}
+	hdr := rv.FieldByName("hdr")
+	if !hdr.IsValid() || hdr.Kind() != reflect.Map {
+		return false
+	}
+	key := func(k string) reflect.Value { return hdr.MapIndex(reflect.ValueOf(k).Convert(hdr.Type().Key())) }
+	if key("DecodeParms").IsValid() {
+		return false
+	}
+	t := key("Type")
+	for t.IsValid() && t.Kind() == reflect.Interface && !t.IsNil() {
+		t = t.Elem()
+	}
+	return t.IsValid() && t.Kind() == reflect.String && t.String() == "ObjStm"
 }
 
 // refsIntoStream — raw (a stream's header, dictionaries and arrays in it, depth ≤ 32) holds a reference to an object

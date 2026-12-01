@@ -279,3 +279,84 @@ func TestCheckStructureXrefPredictorColumns(t *testing.T) {
 		}
 	}
 }
+
+// untypedContainerPDF — xref stream баримт: объект 5 нь stream 9-ийн гишүүн гэж xref-д заасан; stream 9-д /Type алга
+// (эсвэл typ), /Filter /FlateDecode /DecodeParms parms. Уншигч /Type-ийг шалгахаас өмнө pdfwork measure агуулагчийг
+// задалж болох байсан — predictor-ийн /Columns 10^11 нь out-of-memory.
+func untypedContainerPDF(typ, parms string) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	offs := map[int]int{1: b.Len()}
+	b.WriteString("1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	data := deflated([]byte("5 0 << >>"))
+	offs[9] = b.Len()
+	fmt.Fprintf(&b, "9 0 obj\n<< %s /N 1 /First 4 /Filter /FlateDecode /DecodeParms %s /Length %d >>\nstream\n", typ, parms, len(data))
+	b.Write(data)
+	b.WriteString("\nendstream\nendobj\n")
+	offs[10] = b.Len()
+	var rows bytes.Buffer
+	for id := 0; id <= 10; id++ {
+		switch o, ok := offs[id]; {
+		case id == 5:
+			rows.Write([]byte{2, 0, 0, 0, 9, 0})
+		case ok:
+			rows.Write([]byte{1, byte(o >> 24), byte(o >> 16), byte(o >> 8), byte(o), 0})
+		default:
+			rows.Write([]byte{0, 0, 0, 0, 0, 0})
+		}
+	}
+	fmt.Fprintf(&b, "10 0 obj\n<< /Type /XRef /Size 11 /W [1 4 1] /Root 1 0 R /Length %d >>\nstream\n", rows.Len())
+	b.Write(rows.Bytes())
+	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", offs[10])
+	return b.Bytes()
+}
+
+// TestCheckStructureStreamPredictorColumns — ЯМАР Ч stream-ийн /DecodeParms (толь эсвэл толины массив): /Columns шууд
+// бүхэл 1…maxStreamColumns (2^20), /Predictor /Columns ба массивын элемент лавлагаагүй — эс бөгөөс ErrStructure
+// (санах ой хуваарилахгүй — урьдчилсан шалгалтын шийдвэр). Зөвшөөрөгдсөн хил дээрх /Type-гүй агуулагчийг pdfwork measure
+// задлахгүй (Stm = 0); /DecodeParms-тэй /Type /ObjStm агуулагч ч мөн адил.
+func TestCheckStructureStreamPredictorColumns(t *testing.T) {
+	for _, c := range []struct {
+		name, typ, parms string
+		bad              bool
+	}{
+		{"untyped, /Columns 10^11", "", "<< /Predictor 12 /Columns 100000000000 >>", true},
+		{"untyped, array form", "", "[<< /Predictor 12 /Columns 100000000000 >>]", true},
+		{"untyped, /Columns 2^20 + 1", "", fmt.Sprintf("<< /Predictor 12 /Columns %d >>", maxStreamColumns+1), true},
+		{"untyped, /Columns → reference", "", "<< /Predictor 12 /Columns 1 0 R >>", true},
+		{"untyped, /Predictor → reference", "", "<< /Predictor 1 0 R /Columns 5 >>", true},
+		{"untyped, array element reference", "", "[1 0 R]", true},
+		{"untyped, /Columns 2^20 (boundary)", "", fmt.Sprintf("<< /Predictor 12 /Columns %d >>", maxStreamColumns), false},
+		{"/Type /ObjStm with /DecodeParms", "/Type /ObjStm", "<< /Predictor 12 /Columns 5 >>", true},
+	} {
+		doc := untypedContainerPDF(c.typ, c.parms)
+		start := time.Now()
+		err := CheckStructure(doc)
+		if c.bad != errors.Is(err, ErrStructure) || !c.bad && err != nil || time.Since(start) > 5*time.Second {
+			t.Errorf("%s: %v (%v)", c.name, err, time.Since(start))
+		}
+		if c.bad {
+			if _, err := Extract(doc); !errors.Is(err, ErrStructure) {
+				t.Errorf("%s: Extract %v, want ErrStructure", c.name, err)
+			}
+		}
+	}
+	// pdfwork measure: /Type-гүй агуулагчийг задлахгүй (хамгаалалтын хоёр дахь давхарга; уншигч өөрөө гишүүн хайхдаа
+	// /Type-ийг шалгаж panic хийнэ — задлалт огт болохгүй).
+	for _, doc := range [][]byte{
+		untypedContainerPDF("", fmt.Sprintf("<< /Predictor 12 /Columns %d >>", maxStreamColumns)),
+	} {
+		b := pdfwork.NewBudget()
+		r, err := pdfwork.Open(doc, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		func() {
+			defer func() { _ = recover() }()
+			resolveEntry(r, 5)
+		}()
+		if b.Stm != 0 {
+			t.Errorf("measure decoded a container it must refuse: stm %d", b.Stm)
+		}
+	}
+}

@@ -10,7 +10,11 @@
   out-of-memory) and an indirect `/Length` whose object costs more than 4 KiB to parse. Only `/Length`, `/Filter` and
   `/DecodeParms` count (a stamp's `/Resources` in an object stream is read as before). The structure pre-check now rejects
   an xref stream whose `/DecodeParms` `/Columns` is not an integer in 1…64 or holds a reference (xref rows are ≤ 24
-  bytes; 4–5 in every corpus file). Corpus v16 case `dss-ocsp-stream-predictor`.
+  bytes; 4–5 in every corpus file), and ANY stream (or dictionary) whose `/DecodeParms` has a `/Columns` that is not a
+  direct integer in 1…2^20 or whose `/Predictor` / `/Columns` / array elements are references — the work-budget reader
+  (`pdfwork` measure) could open an untyped container named by an xref entry before the library checks `/Type`, and
+  `/Columns 10^11` crashed every entry point (Prepare, SuggestPlacement, Complete, SealPDF, ValidatePDF); `measure` now
+  decodes only direct `/Type /ObjStm` containers without `/DecodeParms`. Corpus v16 case `dss-ocsp-stream-predictor`.
 - **Why:** the library's stream reader resolves those header values with its own uncached lookup — one full
   object-stream member lookup per value per stream (64 entries × 3 arrays × 3 keys), work `CheckStructure` does not
   count. Pointed at the last member of a 22 MiB literal-heavy object stream it ran ~9 s to the work budget before
@@ -20,4 +24,5 @@
   assertion for /Length, /Filter and /DecodeParms into an object stream — directly, through plain indirect dictionaries
   and arrays, two hops deep — plus the unguarded cost logged; direct, classic-indirect `/Length` and direct
   `/Filter /FlateDecode` still read), `TestStreamGuardDecisions`, `TestCheckStructureXrefPredictorColumns`,
+  `TestCheckStructureStreamPredictorColumns`, `TestPredictorColumnsEntryPoints`,
   `TestAppendDSSGuardedOldStream`, `TestReadStampStreamGuard`.
