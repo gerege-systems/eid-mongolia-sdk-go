@@ -379,13 +379,23 @@ func (c *Cache) get(r ref, load func() pdf.Value) pdf.Value {
 	return v
 }
 
-// StreamGuard — for one reader: reports whether a stream's dictionary (header, its dictionaries and arrays, depth ≤ 32)
-// holds a reference to an object stored inside an object stream. The library's Value.Reader resolves /Length,
-// /Filter and /DecodeParms with its own uncached Key: each such reference is a full object-stream member lookup that
-// validate.CheckStructure does not count (64 DSS entries × 3 arrays × 3 keys pointed at the last member of a 22 MiB
-// literal-heavy stream reached MaxStm after ~70 lookups, ~9 s). Callers skip such a stream (absent evidence) instead of
-// reading it — the same rule as refsIntoStream for object-stream containers. Header values that are plain indirect
-// objects (`/Length 12 0 R` outside any object stream) stay readable: their lookup is one small parse.
+// StreamGuard — for one reader: decides whether the library may read a stream (Value.Reader) without work that
+// validate.CheckStructure does not count. The library's stream reader dereferences, with its own uncached Key/Index
+// (gerege-systems/pdf read.go Value.Reader, applyFilter):
+//   - /Length (an indirect object whose body is itself a reference makes the library panic — one hop at most);
+//   - /Filter, and each element of a /Filter array;
+//   - /DecodeParms, each element of a /DecodeParms array, and in each parameter dictionary /Predictor and /Columns
+//     (FlateDecode with predictor 12 is the only decode path; nothing else is read).
+//
+// Each dereference that lands inside an object stream is a full member lookup (64 DSS entries × 3 arrays pointed at
+// the last member of a 22 MiB literal-heavy stream reached MaxStm after ~70 lookups, ~11 s). The guard therefore
+// treats a stream as unsafe when
+//   - any value in its own dictionary references an object inside an object stream (as refsIntoStream), or
+//   - /Filter or /DecodeParms is indirect, or holds an indirect reference at any depth (array element, parameter value)
+//     — plain indirections there are followed by the library without a cache, and no writer in this repository's
+//     corpora or goldens (180 PDFs) emits them;
+//
+// /Length N 0 R to a plain object stays readable. Callers skip an unsafe stream (absent evidence).
 type StreamGuard struct{ in map[uint64]bool }
 
 // NewStreamGuard — the guard for reader r (object numbers stored in object streams, read once from r's xref).
@@ -396,7 +406,7 @@ func NewStreamGuard(r *pdf.Reader) *StreamGuard {
 		e := xs.Index(i)
 		in, ptr := e.FieldByName("inStream"), e.FieldByName("ptr")
 		if !in.IsValid() || !ptr.IsValid() {
-			g.in = nil // unknown layout: every stream header counts as unsafe (fail closed)
+			g.in = nil // unknown layout: every stream counts as unsafe (fail closed)
 			return g
 		}
 		if in.Bool() {
@@ -406,13 +416,52 @@ func NewStreamGuard(r *pdf.Reader) *StreamGuard {
 	return g
 }
 
-// Unsafe — v is a stream whose header references an object inside an object stream (or the xref layout is unknown).
+// Unsafe — v is a stream the library must not read (see StreamGuard), or the xref layout is unknown.
 func (g *StreamGuard) Unsafe(v pdf.Value) bool {
 	if v.Kind() != pdf.Stream {
 		return false
 	}
-	if g.in == nil {
+	hdr := reflect.ValueOf(v.RawData()).FieldByName("hdr")
+	if g.in == nil || !hdr.IsValid() || hdr.Kind() != reflect.Map {
 		return true
 	}
-	return refsInto(reflect.ValueOf(v.RawData()), 0, g.in)
+	if refsInto(hdr, 0, g.in) {
+		return true
+	}
+	for _, k := range []string{"Filter", "DecodeParms"} {
+		if e := hdr.MapIndex(reflect.ValueOf(k).Convert(hdr.Type().Key())); e.IsValid() && hasRef(e, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRef — v (a raw value: reference, dictionary, array) is or holds an indirect reference (depth ≤ 32; deeper → true).
+func hasRef(v reflect.Value, depth int) bool {
+	if depth > 32 {
+		return true
+	}
+	if !v.IsValid() {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		return !v.IsNil() && hasRef(v.Elem(), depth)
+	case reflect.Map:
+		it := v.MapRange()
+		for it.Next() {
+			if hasRef(it.Value(), depth+1) {
+				return true
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			if hasRef(v.Index(i), depth+1) {
+				return true
+			}
+		}
+	case reflect.Struct:
+		return v.Type() == objptrType
+	}
+	return false
 }

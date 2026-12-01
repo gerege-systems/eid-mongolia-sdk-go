@@ -14,9 +14,9 @@ import (
 
 // dssPDF — xref stream баримт: Catalog /DSS (<Certs|OCSPs|CRLs> тус бүр streams ширхэг stream), нэг Sig толь (зөвхөн
 // Extract DSS-д хүрэхийн тулд; ByteRange буруу → malformed), сонголтоор нэг FlateDecode ObjStm (stmData/stmFirst,
-// гишүүн 2). length — DSS stream бүрийн /Length-ийн бичлэг ("5", "8 0 R" г.м.); extra — нэмэлт энгийн объектууд
-// (дугаар → бие). Stream бүрийн өгөгдөл "hello".
-func dssPDF(streams int, length string, stmData []byte, stmFirst int, extra map[int]string) []byte {
+// гишүүн 2). hdr — DSS stream бүрийн толины агуулга ("/Length 5", "/Length 8 0 R /Filter 9 0 R" г.м.), data — stream
+// бүрийн өгөгдөл; extra — нэмэлт энгийн объектууд (дугаар → бие).
+func dssPDF(streams int, hdr string, data []byte, stmData []byte, stmFirst int, extra map[int]string) []byte {
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.7\n")
 	offs := map[int]int{}
@@ -31,7 +31,7 @@ func dssPDF(streams int, length string, stmData []byte, stmFirst int, extra map[
 		for i := range streams {
 			id := first + k*streams + i
 			fmt.Fprintf(&arrs[k], "%d 0 R ", id)
-			obj(id, fmt.Sprintf("<< /Length %s >>\nstream\nhello\nendstream", length))
+			obj(id, fmt.Sprintf("<< %s >>\nstream\n%s\nendstream", hdr, data))
 		}
 	}
 	obj(1, fmt.Sprintf("<< /Type /Catalog /DSS << /Certs [%s] /OCSPs [%s] /CRLs [%s] >> >>", arrs[0].String(), arrs[1].String(), arrs[2].String()))
@@ -72,41 +72,81 @@ func dssPDF(streams int, length string, stmData []byte, stmFirst int, extra map[
 	return b.Bytes()
 }
 
-// TestExtractDSSStreamHeaderGuardContract — (the Contract workflow runs it with -v: the timings below land in its log) DSS stream-ийн /Length нь object stream-ийн гишүүн рүү заасан бол (64 × 3 stream, бүгд
-// 22 MiB literal давамгай ObjStm-ийн СҮҮЛИЙН гишүүн рүү) уншигчийн Value.Reader гишүүнийг stream бүрд кэшгүй хайдаг —
-// CheckStructure тоолдоггүй ажил (засварын өмнө MaxStm хүртэл ~9 с, дараа нь PDF_INVALID). Ийм stream-ийг алгасна
-// (нотолгоо алга): Extract хурдан дуусч, гарын үсэг задарна. Хууль ёсны DSS stream (шууд /Length, эсвэл object stream-д
-// БИШ энгийн шууд бус объект `/Length 8 0 R`) өмнөх шигээ уншигдана.
-func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
-	data, first := endHeavy("alpha8", 1, 22<<20)
-	hostile := dssPDF(64, "2 0 R", data, first, nil)
-	if err := CheckStructure(hostile); err != nil {
+// deflated — zlib(b).
+func deflated(b []byte) []byte {
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	_, _ = w.Write(b)
+	_ = w.Close()
+	return z.Bytes()
+}
+
+// guardHostile — 64 × 3 DSS stream, толгой нь hdr (extra-ийн объектуудаар дамжиж) size байт literal давамгай ObjStm-ийн
+// СҮҮЛИЙН гишүүн (2) рүү хүрнэ.
+func guardHostile(t *testing.T, hdr string, extra map[int]string, size int) []byte {
+	t.Helper()
+	data, first := endHeavy("alpha8", 1, size)
+	doc := dssPDF(64, hdr, []byte("hello"), data, first, extra)
+	if err := CheckStructure(doc); err != nil {
 		t.Fatalf("CheckStructure: %v", err)
 	}
-	b := pdfwork.NewBudget()
-	start := time.Now()
-	sigs, err := extractWithBudget(hostile, profileOwnSigner, b)
-	d := time.Since(start)
-	t.Logf("guarded Extract: %v, stm %d B (%.1f%% of MaxStm), err %v", d, b.Stm, 100*float64(b.Stm)/float64(b.StmMax), err)
-	if err != nil || len(sigs) != 1 || sigs[0].DSS == nil {
-		t.Fatalf("Extract: %v (%d)", err, len(sigs))
-	}
-	if n := len(sigs[0].DSS.Certs) + len(sigs[0].DSS.OCSPs) + len(sigs[0].DSS.CRLs); n != 0 {
-		t.Errorf("%d DSS streams read; want 0 (headers reference an object-stream member)", n)
-	}
-	if b.Stm > b.StmMax/4 {
-		t.Errorf("stm %d B > MaxStm/4 — DSS reads are still re-resolving the member", b.Stm)
-	}
-	if !raceEnabled && d > 10*time.Second {
-		t.Errorf("Extract %v > 10 s", d)
+	return doc
+}
+
+// TestExtractDSSStreamHeaderGuardContract — (the Contract workflow runs it with -v: the timings land in its log) DSS
+// stream-ийн /Length /Filter /DecodeParms (шууд, эсвэл энгийн шууд бус толь / массиваар, хоёр шат хүртэл) object
+// stream-ийн гишүүн рүү хүрвэл уншигчийн Value.Reader гишүүнийг stream бүрд кэшгүй хайдаг — CheckStructure тоолдоггүй
+// ажил (засварын өмнө MaxStm хүртэл ~11 с, дараа нь PDF_INVALID). Ийм stream-ийг алгасна (нотолгоо алга): Extract хурдан
+// дуусч, гарын үсэг задарна. Хууль ёсны DSS stream (шууд /Length, object stream-д БИШ шууд бус /Length, шууд
+// /Filter /FlateDecode) өмнөх шигээ уншигдана.
+func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		hdr   string
+		extra map[int]string
+	}{
+		{"/Length → member", "/Length 2 0 R", nil},
+		{"/Filter → member", "/Length 5 /Filter 2 0 R", nil},
+		{"/DecodeParms → member", "/Length 5 /DecodeParms 2 0 R", nil},
+		{"/Filter → plain array → member", "/Length 5 /Filter 9 0 R", map[int]string{9: "[2 0 R]"}},
+		{"/DecodeParms → plain dict → member", "/Length 5 /Filter /FlateDecode /DecodeParms 8 0 R",
+			map[int]string{8: "<< /Predictor 2 0 R /Columns 2 0 R >>"}},
+		{"/DecodeParms → plain array → plain dict → member (two hops)", "/Length 5 /Filter [/FlateDecode] /DecodeParms 10 0 R",
+			map[int]string{10: "[11 0 R]", 11: "<< /Predictor 2 0 R >>"}},
+		{"direct /DecodeParms dict with a member value", "/Length 5 /Filter /FlateDecode /DecodeParms << /Columns 2 0 R >>", nil},
+	} {
+		// 4 MiB гишүүн: кэшгүй 192+ хайлт ≥ 768 MiB > MaxStm/4 — ажлын тоолуур хамгаалалтыг ялгана.
+		hostile := guardHostile(t, c.hdr, c.extra, 4<<20)
+		b := pdfwork.NewBudget()
+		start := time.Now()
+		sigs, err := extractWithBudget(hostile, profileOwnSigner, b)
+		d := time.Since(start)
+		t.Logf("%s: guarded Extract %v, stm %d B (%.1f%% of MaxStm), err %v", c.name, d, b.Stm, 100*float64(b.Stm)/float64(b.StmMax), err)
+		if err != nil || len(sigs) != 1 || sigs[0].DSS == nil {
+			t.Fatalf("%s: Extract: %v (%d)", c.name, err, len(sigs))
+		}
+		if n := len(sigs[0].DSS.Certs) + len(sigs[0].DSS.OCSPs) + len(sigs[0].DSS.CRLs); n != 0 {
+			t.Errorf("%s: %d DSS streams read; want 0", c.name, n)
+		}
+		if b.Stm > b.StmMax/4 {
+			t.Errorf("%s: stm %d B > MaxStm/4 — the stream header is still dereferenced", c.name, b.Stm)
+		}
+		if !raceEnabled && d > 10*time.Second {
+			t.Errorf("%s: Extract %v > 10 s", c.name, d)
+		}
 	}
 	if !raceEnabled {
-		// Засварын өмнөх зардал: ижил 192 stream-ийг уншигчийн Value.Reader-аар (кэшгүй) уншина.
+		// Засварын өмнөх зардал (/DecodeParms → энгийн толь → гишүүн): ижил stream-уудыг Value.Reader-аар (кэшгүй) уншина.
+		hostile := guardHostile(t, "/Length 5 /DecodeParms 8 0 R", map[int]string{8: "<< /Predictor 2 0 R >>"}, 22<<20)
+		b := pdfwork.NewBudget()
+		gstart := time.Now()
+		_, gerr := extractWithBudget(hostile, profileOwnSigner, b)
+		t.Logf("22 MiB, /DecodeParms via a plain dict: guarded Extract %v, stm %.1f%% of MaxStm, err %v", time.Since(gstart),
+			100*float64(b.Stm)/float64(b.StmMax), gerr)
 		start, n := time.Now(), 0
 		func() {
 			defer func() { _ = recover() }()
-			rb := pdfwork.NewBudget()
-			r, err := pdfwork.Open(hostile, rb)
+			r, err := pdfwork.Open(hostile, pdfwork.NewBudget())
 			if err != nil {
 				return
 			}
@@ -119,13 +159,15 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 				}
 			}
 		}()
-		t.Logf("unguarded (before the fix): %d stream reads in %v", n, time.Since(start))
+		t.Logf("unguarded (before the fix, /DecodeParms via a plain dict): %d stream reads in %v", n, time.Since(start))
 	}
 
-	// Хууль ёсны: шууд /Length ба object stream-д БИШ шууд бус /Length.
+	// Хууль ёсны: шууд /Length, object stream-д БИШ шууд бус /Length, шууд /Filter /FlateDecode (+ шууд DecodeParms-гүй).
+	flat := deflated([]byte("hello"))
 	for name, doc := range map[string][]byte{
-		"direct /Length":             dssPDF(2, "5", nil, 0, nil),
-		"indirect /Length (classic)": dssPDF(2, "8 0 R", nil, 0, map[int]string{8: "5"}),
+		"direct /Length":              dssPDF(2, "/Length 5", []byte("hello"), nil, 0, nil),
+		"indirect /Length (classic)":  dssPDF(2, "/Length 8 0 R", []byte("hello"), nil, 0, map[int]string{8: "5"}),
+		"direct /Filter /FlateDecode": dssPDF(2, fmt.Sprintf("/Length %d /Filter /FlateDecode", len(flat)), flat, nil, 0, nil),
 	} {
 		sigs, err := Extract(doc)
 		if err != nil || len(sigs) != 1 || sigs[0].DSS == nil {

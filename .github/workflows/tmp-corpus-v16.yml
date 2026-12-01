@@ -1,0 +1,24 @@
+# TEMPORARY (removed before merge): validate corpus v16 regeneration with -update.
+name: tmp corpus v16
+on:
+  push:
+    branches: [fix/extract-dss-stream-headers]
+permissions:
+  contents: read
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go test ./pades -run 'TestValidateGolden$' -update -count=1 -timeout 30m
+      - if: always()
+        run: git status --short
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-v16
+          path: pades/testdata/validate/
