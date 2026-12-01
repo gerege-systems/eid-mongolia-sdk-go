@@ -159,7 +159,7 @@ func docIDFromStampsIn(d *pdfDoc, seals map[uint32]int) (id string, err error) {
 		if n != 1 {
 			continue
 		}
-		docID, end := readStamp(r, c, xr[first[obj]].Ptr(), xr[obj].Ptr(), seals[obj])
+		docID, end := readStamp(r, c, d.b, xr[first[obj]].Ptr(), xr[obj].Ptr(), seals[obj])
 		if docID == "" || end < 0 {
 			continue
 		}
@@ -172,7 +172,7 @@ func docIDFromStampsIn(d *pdfDoc, seals map[uint32]int) (id string, err error) {
 
 // readStamp — ганц widget-тэй e-Seal гарын үсгийн (sig) дардасны маркерын docId ба ByteRange[2]+[3] (буруу бол -1).
 // Уншилтын алдаа panic хэвээр (docIDFromStamps-ийн recover → PDF_INVALID).
-func readStamp(r *pdf.Reader, c *pdfwork.Cache, widget, sig any, rev int) (docID string, end int64) {
+func readStamp(r *pdf.Reader, c *pdfwork.Cache, b *pdfwork.Budget, widget, sig any, rev int) (docID string, end int64) {
 	w, s := c.Entry(r, widget), c.Entry(r, sig)
 	end = -1
 	if br := c.Key(s, "ByteRange"); br.Len() == 4 && c.Index(br, 2).Kind() == pdf.Integer && c.Index(br, 3).Kind() == pdf.Integer {
@@ -188,9 +188,11 @@ func readStamp(r *pdf.Reader, c *pdfwork.Cache, widget, sig any, rev int) (docID
 	if f := c.Key(n, "Filter"); !f.IsNull() || f.GetPtr() != n.GetPtr() {
 		return "", end
 	}
-	// Толгой нь object stream руу эсвэл /Filter /DecodeParms-д лавлагаатай (pdfwork.StreamGuard) — уншихгүй; ганц
-	// widget-тэй нэр дэвшигчийн stream уншигдахгүй байгаатай адил алдаа (docIDFromStamps-ийн recover → PDF_INVALID).
-	if pdfwork.NewStreamGuard(r).Unsafe(n) {
+	// /Filter null тул уншигч зөвхөн /Length ба /DecodeParms-ийг уншина; тэдгээр нь object stream руу, /DecodeParms-д
+	// лавлагаа / predictor, эсвэл /Length том энгийн объект (pdfwork.StreamGuard) бол уншихгүй — ганц widget-тэй нэр
+	// дэвшигчийн stream уншигдахгүй байгаатай адил алдаа (docIDFromStamps-ийн recover → PDF_INVALID). /Resources зэрэг
+	// бусад түлхүүр хамаагүй.
+	if pdfwork.NewStreamGuard(r, b).Unsafe(n) {
 		panic("дардасны stream-ийн толгойг аюулгүй уншиж чадахгүй")
 	}
 	head, _ := io.ReadAll(io.LimitReader(n.Reader(), stampMarkerMax))

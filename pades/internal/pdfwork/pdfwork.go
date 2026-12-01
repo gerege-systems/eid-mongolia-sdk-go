@@ -379,28 +379,40 @@ func (c *Cache) get(r ref, load func() pdf.Value) pdf.Value {
 	return v
 }
 
-// StreamGuard — for one reader: decides whether the library may read a stream (Value.Reader) without work that
-// validate.CheckStructure does not count. The library's stream reader dereferences, with its own uncached Key/Index
-// (gerege-systems/pdf read.go Value.Reader, applyFilter):
+// StreamGuard — for one reader: decides whether the library may read a stream (Value.Reader) without work or memory
+// that validate.CheckStructure does not bound. The library's stream reader (gerege-systems/pdf read.go Value.Reader,
+// applyFilter) reads, with its own uncached Key/Index, exactly:
 //   - /Length (an indirect object whose body is itself a reference makes the library panic — one hop at most);
 //   - /Filter, and each element of a /Filter array;
-//   - /DecodeParms, each element of a /DecodeParms array, and in each parameter dictionary /Predictor and /Columns
-//     (FlateDecode with predictor 12 is the only decode path; nothing else is read).
+//   - /DecodeParms, each element of a /DecodeParms array, and /Predictor and /Columns in each parameter dictionary;
+//     with /Predictor 12 it allocates two buffers of 1+Columns bytes and decodes a whole row (ignoring any outer limit).
 //
-// Each dereference that lands inside an object stream is a full member lookup (64 DSS entries × 3 arrays pointed at
-// the last member of a 22 MiB literal-heavy stream reached MaxStm after ~70 lookups, ~11 s). The guard therefore
-// treats a stream as unsafe when
-//   - any value in its own dictionary references an object inside an object stream (as refsIntoStream), or
-//   - /Filter or /DecodeParms is indirect, or holds an indirect reference at any depth (array element, parameter value)
-//     — plain indirections there are followed by the library without a cache, and no writer in this repository's
-//     corpora or goldens (180 PDFs) emits them;
+// A stream is unsafe when:
+//   - /Length, /Filter or /DecodeParms (at any depth) references an object stored in an object stream (each such
+//     dereference is a full member lookup, uncached);
+//   - /Filter or /DecodeParms holds any indirect reference (followed without a cache; no writer in this repository's
+//     180 corpus/golden PDFs emits one in a stream it reads);
+//   - a /DecodeParms dictionary has /Predictor other than 1 (/Columns 10^9 is an unrecoverable out-of-memory; DSS and
+//     stamp streams in the corpora never use predictors — xref streams do, and validate.CheckStructure caps their
+//     /Columns);
+//   - /Length is a reference to a plain object whose parse costs more than maxLengthObjBytes (an integer object is a few
+//     bytes; a padded one would be re-read on every open). Each such object is measured once per guard, against b.
 //
-// /Length N 0 R to a plain object stays readable. Callers skip an unsafe stream (absent evidence).
-type StreamGuard struct{ in map[uint64]bool }
+// Other dictionary keys (/Resources, /Type …) are not read by the stream reader and do not matter. Callers skip an
+// unsafe stream (absent evidence) or, where a read failure is already fatal, fail.
+type StreamGuard struct {
+	in     map[uint64]bool
+	b      *Budget
+	length map[uint64]bool // plain /Length object → acceptable
+}
 
-// NewStreamGuard — the guard for reader r (object numbers stored in object streams, read once from r's xref).
-func NewStreamGuard(r *pdf.Reader) *StreamGuard {
-	g := &StreamGuard{in: map[uint64]bool{}}
+// maxLengthObjBytes — the most plain bytes resolving an indirect /Length may read.
+const maxLengthObjBytes = 4 << 10
+
+// NewStreamGuard — the guard for reader r, whose reads are charged to b (object numbers stored in object streams are
+// read once from r's xref).
+func NewStreamGuard(r *pdf.Reader, b *Budget) *StreamGuard {
+	g := &StreamGuard{in: map[uint64]bool{}, b: b, length: map[uint64]bool{}}
 	xs := reflect.ValueOf(r.Xref())
 	for i := 0; i < xs.Len(); i++ {
 		e := xs.Index(i)
@@ -425,12 +437,85 @@ func (g *StreamGuard) Unsafe(v pdf.Value) bool {
 	if g.in == nil || !hdr.IsValid() || hdr.Kind() != reflect.Map {
 		return true
 	}
-	if refsInto(hdr, 0, g.in) {
-		return true
+	entry := func(k string) reflect.Value { return hdr.MapIndex(reflect.ValueOf(k).Convert(hdr.Type().Key())) }
+	for _, k := range []string{"Length", "Filter", "DecodeParms"} {
+		if e := entry(k); e.IsValid() && refsInto(e, 0, g.in) {
+			return true
+		}
 	}
 	for _, k := range []string{"Filter", "DecodeParms"} {
-		if e := hdr.MapIndex(reflect.ValueOf(k).Convert(hdr.Type().Key())); e.IsValid() && hasRef(e, 0) {
+		if e := entry(k); e.IsValid() && hasRef(e, 0) {
 			return true
+		}
+	}
+	if e := entry("DecodeParms"); e.IsValid() && predictor(e, 0) {
+		return true
+	}
+	if e := entry("Length"); e.IsValid() {
+		if r, ok := asRef(e); ok {
+			okLen, seen := g.length[r.id]
+			if !seen {
+				okLen = g.measureLength(v)
+				g.length[r.id] = okLen
+			}
+			if !okLen {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// measureLength — resolving v's indirect /Length reads at most maxLengthObjBytes and yields an integer.
+func (g *StreamGuard) measureLength(v pdf.Value) (ok bool) {
+	if g.b == nil {
+		return false
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			Rethrow(r)
+			ok = false
+		}
+	}()
+	before := g.b.Plain
+	l := v.Key("Length")
+	return g.b.Plain-before <= maxLengthObjBytes && l.Kind() == pdf.Integer
+}
+
+// asRef — v (a raw value) is an indirect reference.
+func asRef(v reflect.Value) (ref, bool) {
+	for v.IsValid() && v.Kind() == reflect.Interface && !v.IsNil() {
+		v = v.Elem()
+	}
+	if !v.IsValid() || v.Kind() != reflect.Struct || v.Type() != objptrType {
+		return ref{}, false
+	}
+	return ref{id: v.FieldByName("id").Uint(), gen: v.FieldByName("gen").Uint()}, true
+}
+
+// predictor — a parameter dictionary in v (the dictionary itself or an array element, depth ≤ 4) has /Predictor
+// other than the integer 1.
+func predictor(v reflect.Value, depth int) bool {
+	if depth > 4 || !v.IsValid() {
+		return depth > 4
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		return !v.IsNil() && predictor(v.Elem(), depth)
+	case reflect.Map:
+		p := v.MapIndex(reflect.ValueOf("Predictor").Convert(v.Type().Key()))
+		if !p.IsValid() {
+			return false
+		}
+		for p.Kind() == reflect.Interface && !p.IsNil() {
+			p = p.Elem()
+		}
+		return p.Kind() != reflect.Int64 || p.Int() != 1
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			if predictor(v.Index(i), depth+1) {
+				return true
+			}
 		}
 	}
 	return false

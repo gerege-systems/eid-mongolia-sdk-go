@@ -5,8 +5,12 @@
   dictionary references an object stored inside an object stream, or whose `/Filter` / `/DecodeParms` is (or holds) an
   indirect reference (`pdfwork.StreamGuard`; the library follows those — /Filter array elements, /DecodeParms array
   elements, /Predictor, /Columns — with its own uncached lookups). A DSS entry like that counts as absent evidence
-  (revocation may become `revocation_unavailable`, LTV incomplete); the document is not rejected. Corpus v16 case
-  `dss-ocsp-stream-indirect-decodeparms`.
+  (revocation may become `revocation_unavailable`, LTV incomplete); the document is not rejected. The guard also refuses
+  a `/DecodeParms` predictor (the library allocates 2 × (1 + /Columns) bytes — `/Columns 10^9` was an unrecoverable
+  out-of-memory) and an indirect `/Length` whose object costs more than 4 KiB to parse. Only `/Length`, `/Filter` and
+  `/DecodeParms` count (a stamp's `/Resources` in an object stream is read as before). The structure pre-check now rejects
+  an xref stream whose `/DecodeParms` `/Columns` is not an integer in 1…64 or holds a reference (xref rows are ≤ 24
+  bytes; 4–5 in every corpus file). Corpus v16 case `dss-ocsp-stream-predictor`.
 - **Why:** the library's stream reader resolves those header values with its own uncached lookup — one full
   object-stream member lookup per value per stream (64 entries × 3 arrays × 3 keys), work `CheckStructure` does not
   count. Pointed at the last member of a 22 MiB literal-heavy object stream it ran ~9 s to the work budget before
@@ -15,4 +19,5 @@
 - **Checked:** PR CI (no local runs) — `TestExtractDSSStreamHeaderGuardContract` (192 hostile streams: work counter and time
   assertion for /Length, /Filter and /DecodeParms into an object stream — directly, through plain indirect dictionaries
   and arrays, two hops deep — plus the unguarded cost logged; direct, classic-indirect `/Length` and direct
-  `/Filter /FlateDecode` still read), `TestAppendDSSGuardedOldStream`, `TestReadStampStreamGuard`.
+  `/Filter /FlateDecode` still read), `TestStreamGuardDecisions`, `TestCheckStructureXrefPredictorColumns`,
+  `TestAppendDSSGuardedOldStream`, `TestReadStampStreamGuard`.

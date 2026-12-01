@@ -57,7 +57,7 @@ func (o Op) AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 	// Хуучин stream-ууд: sha256(агуулга) → заалт.
 	known := map[[32]byte]string{}
 	lists := map[string][]string{}
-	guard := pdfwork.NewStreamGuard(inc.rdr)
+	guard := pdfwork.NewStreamGuard(inc.rdr, inc.budget)
 	for _, key := range []string{"Certs", "OCSPs", "CRLs"} {
 		arr := old.Key(key)
 		ap := arr.GetPtr()

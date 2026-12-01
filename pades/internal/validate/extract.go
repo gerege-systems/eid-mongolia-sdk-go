@@ -210,7 +210,7 @@ func extractWithBudget(doc []byte, p profile, b *pdfwork.Budget) (sigs []RawSign
 	for i := range sigs {
 		sigs[i].Visible = visible[uint32(sigs[i].objNum)] // #nosec G115 -- xref-ийн дугаар
 	}
-	if dss := extractDSS(c, pdfwork.NewStreamGuard(rdr), c.Key(c.Key(rdr.Trailer(), "Root"), "DSS")); dss != nil {
+	if dss := extractDSS(c, pdfwork.NewStreamGuard(rdr, b), c.Key(c.Key(rdr.Trailer(), "Root"), "DSS")); dss != nil {
 		for i := range sigs {
 			sigs[i].DSS = dss
 		}

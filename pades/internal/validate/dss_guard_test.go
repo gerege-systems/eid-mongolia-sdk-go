@@ -204,3 +204,78 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamGuardDecisions — pdfwork.StreamGuard зөвхөн уншигчийн уншдаг утгаар (/Length /Filter /DecodeParms)
+// шийднэ, санах ой хуваарилахгүйгээр (stream-ийг уншихгүй — зөвхөн шийдвэр):
+//   - /DecodeParms << /Predictor 12 /Columns 10^9 >> (шууд утга) — unsafe (уншигч 2 × 10^9 байт хуваарилна);
+//   - /Predictor 1 — safe; /Resources нь object stream-ийн гишүүн — safe (уншигч уншдаггүй);
+//   - /Length → энгийн жижиг объект — safe; → 8 KiB зайтай энгийн объект — unsafe (stream бүрд дахин задална).
+func TestStreamGuardDecisions(t *testing.T) {
+	data, first := endHeavy("alpha8", 1, 64<<10)
+	pad := "<<" + strings.Repeat(" ", 8<<10) + ">>"
+	for _, c := range []struct {
+		name   string
+		hdr    string
+		extra  map[int]string
+		unsafe bool
+	}{
+		{"predictor 12, /Columns 10^9", "/Length 5 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1000000000 >>", nil, true},
+		{"predictor in a /DecodeParms array", "/Length 5 /Filter [/FlateDecode] /DecodeParms [<< /Predictor 15 /Columns 5 >>]", nil, true},
+		{"/Predictor 1", "/Length 5 /Filter /FlateDecode /DecodeParms << /Predictor 1 >>", nil, false},
+		{"/Resources → object-stream member", "/Length 5 /Resources 2 0 R", nil, false},
+		{"/Length → small plain object", "/Length 8 0 R", map[int]string{8: "5"}, false},
+		{"/Length → padded plain object", "/Length 8 0 R", map[int]string{8: strings.Repeat(" ", 8<<10) + "5"}, true},
+		{"/Length → plain dictionary", "/Length 8 0 R", map[int]string{8: pad}, true},
+	} {
+		doc := dssPDF(1, c.hdr, []byte("hello"), data, first, c.extra)
+		b := pdfwork.NewBudget()
+		r, err := pdfwork.Open(doc, b)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		cache := pdfwork.NewCache()
+		e := cache.Index(cache.Key(cache.Key(cache.Key(r.Trailer(), "Root"), "DSS"), "Certs"), 0)
+		if got := pdfwork.NewStreamGuard(r, b).Unsafe(e); got != c.unsafe {
+			t.Errorf("%s: unsafe %v, want %v", c.name, got, c.unsafe)
+		}
+	}
+}
+
+// xrefParmsPDF — нэг Catalog, шүүлтүүргүй xref stream (/W [1 2 1]), толь нь parms-ийг агуулна.
+func xrefParmsPDF(parms string) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.5\n")
+	off1 := b.Len()
+	b.WriteString("1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	off2 := b.Len()
+	rows := []byte{0, 0, 0, 0xff, 1, byte(off1 >> 8), byte(off1), 0, 1, byte(off2 >> 8), byte(off2), 0}
+	fmt.Fprintf(&b, "2 0 obj\n<< /Type /XRef /Size 3 /W [1 2 1] /Root 1 0 R %s /Length %d >>\nstream\n", parms, len(rows))
+	b.Write(rows)
+	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", off2)
+	return b.Bytes()
+}
+
+// TestCheckStructureXrefPredictorColumns — xref stream-ийн /DecodeParms /Columns ≤ maxPredictorColumns (64), бүхэл;
+// /DecodeParms-ийн доторх лавлагаа → ErrStructure (уншигч 1+Columns байтын буфер хуваарилна — 10^9 нь out-of-memory).
+func TestCheckStructureXrefPredictorColumns(t *testing.T) {
+	for _, c := range []struct {
+		parms string
+		bad   bool
+	}{
+		{"/DecodeParms << /Predictor 12 /Columns 4 >>", false},
+		{"/DecodeParms << /Predictor 12 /Columns 5 >>", false},
+		{fmt.Sprintf("/DecodeParms << /Predictor 12 /Columns %d >>", maxPredictorColumns), false},
+		{fmt.Sprintf("/DecodeParms << /Predictor 12 /Columns %d >>", maxPredictorColumns+1), true},
+		{"/DecodeParms << /Predictor 12 /Columns 1000000000 >>", true},
+		{"/DecodeParms [<< /Predictor 12 /Columns 1000000000 >>]", true},
+		{"/DecodeParms << /Predictor 12 /Columns 0 >>", true},
+		{"/DecodeParms << /Predictor 12 /Columns 2.5 >>", true},
+		{"/DecodeParms << /Predictor 12 /Columns 1 0 R >>", true},
+		{"", false},
+	} {
+		err := CheckStructure(xrefParmsPDF(c.parms))
+		if c.bad != errors.Is(err, ErrStructure) || !c.bad && err != nil {
+			t.Errorf("%q: %v", c.parms, err)
+		}
+	}
+}
