@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // objStmIDsPDF — obj 1 Catalog, obj 4 an unfiltered ObjStm (/N n, data = header + bodies, /First = len(header)), obj 2
@@ -61,6 +64,35 @@ func TestCheckStructureObjStmIDs(t *testing.T) {
 		err := CheckStructure(doc)
 		if tc.bad != errors.Is(err, ErrStructure) || !tc.bad && err != nil {
 			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+// TestGraphRecovered — checkObjStmGraph's recover: the work limit and runtime errors (reflect walk, library bugs) fail
+// closed; the library's own parse panics are left to the caller as before.
+func TestGraphRecovered(t *testing.T) {
+	runtimeErr := func() (r any) {
+		defer func() { r = recover() }()
+		var a []int
+		i := 1
+		_ = a[i]
+		return nil
+	}()
+	if _, ok := runtimeErr.(runtime.Error); !ok {
+		t.Fatalf("not a runtime.Error: %T", runtimeErr)
+	}
+	for _, tc := range []struct {
+		name string
+		r    any
+		want error
+	}{
+		{"work limit", &pdfwork.LimitError{What: "x"}, ErrStructure},
+		{"runtime error", runtimeErr, ErrStructure},
+		{"library parse error", fmt.Errorf("malformed PDF: x"), nil},
+		{"library string panic", "not a stream", nil},
+	} {
+		if got := graphRecovered(tc.r); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

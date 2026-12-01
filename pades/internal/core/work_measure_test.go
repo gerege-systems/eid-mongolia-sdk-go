@@ -92,6 +92,38 @@ func TestWorkMeasureContract(t *testing.T) {
 			r.Resolve(p, p)
 		}
 	})
+	// Hostile shape A: a form XObject of 9 MB empty stored blocks whose /Length is a member of an object stream with an
+	// oversized declared /Length, drawn by 100 000 Do.
+	form := storedZlib(nil, 9<<20)
+	shapeA := objectsPDF(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R " + letter + " /Resources << /XObject << /Fm 6 0 R >> >> /Contents 4 0 R >>",
+		4: fxStream("", strings.Repeat("q /Fm Do Q\n", 100_000)),
+		5: fmt.Sprintf("<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length 9000000 >>\nstream\n%s\nendstream",
+			storedZlib([]byte(fmt.Sprintf("7 0 %d", len(form))), 0)),
+		6: fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode /Length 7 0 R >>\nstream\n%s\nendstream", form),
+	}, map[int]int{7: 5})
+	measure("hostile: shape A, 100 000 Do of a 9 MB stored-block form (length from an object stream)", func(b *pdfwork.Budget) error {
+		_, err := Op{Budget: b}.SuggestVisible(shapeA, "", 1, 1000, 1000, 10000, 5000, false)
+		return err
+	})
+	// Hostile shape B: an object stream of 9 MB empty stored blocks with a tiny output, looked up to the limit.
+	shapeB := objectsPDF(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		3: zstream("/Type /ObjStm /N 1 /First 4 ", storedZlib([]byte("2 0 << /Type /Pages /Kids [] >>"), 9<<20)),
+	}, map[int]int{2: 3})
+	measure("hostile: shape B, 9 MB stored-block object stream with a tiny output looked up to the limit", func(b *pdfwork.Budget) error {
+		r, err := pdfwork.Open(shapeB, b)
+		if err != nil {
+			return err
+		}
+		xs := r.Xref()
+		p := xs[2].Ptr()
+		for {
+			r.Resolve(p, p)
+		}
+	})
 	// Hostile, object-stream limit with a token-dense header: 300 000 header pairs, the member last.
 	var head strings.Builder
 	for i := range 300_000 {

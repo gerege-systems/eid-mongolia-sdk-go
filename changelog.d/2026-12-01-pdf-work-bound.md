@@ -8,7 +8,8 @@
   reads are charged to one budget per SDK operation (Prepare, SuggestPlacement, Complete's DSS revision, ValidatePDF):
   bytes read — reads are cut to 64 bytes so the charge follows what the lexer consumes (`MaxPlain` 64 MiB) — and,
   per object-stream member lookup, the container's whole decoded length, header included (`MaxStm` 1.5 GiB; the
-  lookup's encoded-data reads are not charged twice); past either, `PDF_INVALID`. MaxStm ≥ CheckStructure's 2^30
+  lookup is charged max(decoded, encoded bytes its inflate really consumes) and its sequential encoded-data reads up to
+  that consumption are not charged twice — any other stream data read is plain); past either, `PDF_INVALID`. MaxStm ≥ CheckStructure's 2^30
   object-stream work, so a document it accepts fits a pass plus page walks: 200 members/stream × 36 000 objects and
   100 × 72 000 sign (full visible Prepare: 4.9 s / 6.6 s, 55–56 % of MaxStm) and extract (4.8 s / 5.7 s). Measured on
   the CI runner at the limits: 1-byte tokens 6.8 s, a 32 MiB-decoded member 14.7 s (instead of hours).

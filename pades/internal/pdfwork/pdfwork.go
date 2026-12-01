@@ -98,7 +98,8 @@ type stmInfo struct {
 	measured         bool
 	size             int64 // decoded length
 	headerAt         int64 // the container's own xref offset
-	dataFrom, dataTo int64 // the encoded stream data [from, to) in the file
+	dataFrom, dataTo int64 // the encoded stream data [from, to) in the file, as declared (/Length)
+	cin              int64 // encoded bytes the inflate actually consumed (≤ dataTo - dataFrom)
 }
 
 // reader — the io.ReaderAt behind a library reader. An object-stream container is recognised by the xref offset the
@@ -114,10 +115,14 @@ type reader struct {
 	inStm     map[uint64]bool // ids of in-stream objects
 	starts    map[int64]bool  // xref offsets of plain objects
 	measuring bool
-	// lookup — the container whose member lookup is reading its encoded data (-1 none): those reads are the inflate
-	// input already charged to MaxStm with the decoded length, not lexed bytes. Any read outside that data, or at an
-	// object's own xref offset, ends it.
+	// lookup — the container whose member lookup is reading its encoded data (-1 none): reads that continue it
+	// sequentially from the data start, within the encoded bytes the inflate really consumed (cin), are the inflate
+	// input already charged to MaxStm (max of decoded and consumed length). Any other read ends it. next — where the
+	// lookup's next sequential read must start.
 	lookup int
+	next   int64
+	// While measuring: the declared data range and the furthest read in it.
+	mFrom, mTo, mEnd int64
 }
 
 var errLayout = fmt.Errorf("pdfwork: unexpected github.com/gerege-systems/pdf xref layout")
@@ -173,22 +178,28 @@ func (w *reader) ReadAt(p []byte, off int64) (int, error) {
 	if w.rdr != nil && len(p) > readQuantum {
 		p = p[:readQuantum]
 	}
+	if w.measuring && off >= w.mFrom && off < w.mTo {
+		w.mEnd = max(w.mEnd, off+int64(len(p)))
+	}
 	if id, ok := w.stmAt[off]; ok && w.rdr != nil && !w.measuring {
 		s := w.stm[id]
 		if !s.measured {
 			s = w.measure(id, off)
 		}
-		w.b.stm(s.size)
+		w.b.stm(max(s.size, s.cin))
 		w.b.plain(int64(len(p)))
-		w.lookup = id
+		w.lookup, w.next = id, s.dataFrom
 		return w.rd.ReadAt(p, off)
 	}
 	if w.lookup >= 0 {
-		if s := w.stm[w.lookup]; off > s.headerAt && off < s.dataTo && !w.starts[off] {
-			if off < s.dataFrom {
-				w.b.plain(int64(len(p))) // the rest of the container's dictionary
-			}
-			return w.rd.ReadAt(p, off) // encoded data: inflate input of the lookup (charged as its decoded length)
+		s := w.stm[w.lookup]
+		switch {
+		case off > s.headerAt && off < s.dataFrom && !w.starts[off]:
+			w.b.plain(int64(len(p))) // the rest of the container's dictionary
+			return w.rd.ReadAt(p, off)
+		case off == w.next && off >= s.dataFrom && off+int64(len(p)) <= s.dataFrom+s.cin+readQuantum:
+			w.next += int64(len(p)) // encoded data the lookup inflates: charged as max(decoded, consumed)
+			return w.rd.ReadAt(p, off)
 		}
 		w.lookup = -1
 	}
@@ -196,7 +207,9 @@ func (w *reader) ReadAt(p []byte, off int64) (int, error) {
 	return w.rd.ReadAt(p, off)
 }
 
-// measure — container id's decoded length, once per reader (the measurement is charged too).
+// measure — container id's decoded length and the encoded bytes its inflate consumes, once per reader (the
+// measurement is charged too). A container whose encoded input is larger than its output (empty stored blocks) is
+// charged the input.
 func (w *reader) measure(id int, at int64) (s stmInfo) {
 	w.measuring = true
 	defer func() {
@@ -222,8 +235,10 @@ func (w *reader) measure(id int, at int64) (s stmInfo) {
 			s.dataFrom, s.dataTo = f.Int(), f.Int()+l
 		}
 	}
+	w.mFrom, w.mTo, w.mEnd = s.dataFrom, s.dataTo, s.dataFrom
 	n, _ := io.Copy(io.Discard, io.LimitReader(v.Reader(), w.b.StmMax-w.b.Stm+1))
-	w.b.stm(n)
+	s.cin = max(w.mEnd-s.dataFrom, 0)
+	w.b.stm(max(n, s.cin))
 	s.size = n
 	return s
 }

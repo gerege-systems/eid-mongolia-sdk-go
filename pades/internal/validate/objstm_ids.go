@@ -3,6 +3,7 @@ package validate
 import (
 	"io"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -282,8 +283,11 @@ func isIntegerToken(s string) bool {
 // graphRecovered — checkObjStmGraph's recover: a library panic is left to the caller (nil; it fails the document
 // itself), the work limit of its reader (pdfwork: each container re-reads its /Extends chain — 100 000 tiny streams
 // extending one stream with a 5 MB dictionary were ~500 GB of lexing) is ErrStructure.
+// A runtime.Error (index out of range, nil dereference — the reflect walk or a library bug) is ErrStructure too: the
+// check must fail closed, not silently pass and skip its guards.
 func graphRecovered(r any) error {
-	if _, ok := r.(*pdfwork.LimitError); ok {
+	switch r.(type) {
+	case *pdfwork.LimitError, runtime.Error:
 		return ErrStructure
 	}
 	return nil
