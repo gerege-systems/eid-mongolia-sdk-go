@@ -85,6 +85,14 @@ const (
 	// (pdfwork.MaxStm = 1.5 GiB — дамжлага + хуудасны алхалт) багтана. Үүнийг өсгөх нь gerege-systems/pdf-д задалсан ObjStm-ийн
 	// кэш + гишүүний индекс орсны дараа л боломжтой (одоо гишүүн бүрд stream-ийг дахин задалдаг).
 	maxObjStmPass = 1 << 30
+	// maxPredictorColumns — xref stream-ийн /DecodeParms /Columns-ийн дээд утга. PNG predictor-ийн мөр нь xref-ийн нэг мөр
+	// (Σ /W ≤ 3 × 8 = 24 байт; корпус, golden-д 4–5); их утгыг ISO 32000 зөвхөн зурагт хэрэглэдэг. Уншигч мөр бүрд
+	// 1+Columns байтын хоёр буфер хуваарилдаг тул хязгааргүй утга нь процессыг унагаадаг.
+	maxPredictorColumns = 64
+	// maxStreamColumns — бусад stream-ийн (зураг) predictor-ийн /Columns-ийн дээд утга: зургийн өргөн (пиксел) — 2^20 нь
+	// 1 сая пикселийн өргөнтэй мөр (хамгийн өндөр нягтралтай A0 скан ~ 47 000 px; корпус, golden-ийн хамгийн их 240);
+	// уншигчийн хоёр буфер ≤ 2 MiB.
+	maxStreamColumns = 1 << 20
 )
 
 // ErrStructure — PDF-ийн бүтэц хэт гүн давхарласан эсвэл хэт төвөгтэй (CheckStructure).
@@ -218,11 +226,20 @@ type nestFrame struct {
 
 // objStmInfo — дээд түвшний толийн /Type /Filter /DecodeParms /N /First.
 type objStmInfo struct {
-	typ, filter   string
-	filters       int
-	parms         bool
-	indirect      bool // /Type /Filter /DecodeParms /N /First-ийн аль нэг нь лавлагаа (давтахгүй — fail-closed)
-	first, nCount int64
+	typ, filter string
+	filters     int
+	parms       bool
+	indirect    bool // /Type /Filter /DecodeParms /N /First-ийн аль нэг нь лавлагаа (давтахгүй — fail-closed)
+	// /DecodeParms-ийн predictor-ийн мөр: уншигч /Predictor 12 үед 1+Columns байтын хоёр буфер хуваарилж бүтэн мөрийг
+	// задалдаг (gerege-systems/pdf read.go applyFilter) — /Columns 10^11 нь recover() барихгүй out-of-memory. Уншигч
+	// stream-ийг /Type-аас үл хамааран нээж болох (pdfwork measure, DSS, дардас) тул дүрэм бүх stream-ийн толинд:
+	//   - parmsRef — /DecodeParms-ийн дотор ямар ч лавлагаа (xref stream-д хориотой);
+	//   - parmsLibRef — уншигчийн resolve хийдэг лавлагаа: /DecodeParms массивын элемент, параметрийн /Predictor /Columns
+	//     (/JBIG2Globals зэрэг бусад лавлагаа зөвшөөрөгдөнө);
+	//   - columnsBad — параметрийн /Columns бүхэл биш эсвэл < 1; columnsMax — хамгийн их бүхэл /Columns.
+	parmsRef, parmsLibRef, columnsBad bool
+	columnsMax                        int64
+	first, nCount                     int64
 	// xref stream (/Type /XRef): /W ба /Index массивын бүхэл утгууд (давхар түлхүүрийн сүүлийнх), бүхэл биш элемент
 	// байвал *Bad (уншигч өөрөө алдаа өгнө — энд шийдэхгүй); /Size. length — шууд бүхэл /Length (-1 — байхгүй).
 	w, index       []int64
@@ -255,6 +272,11 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 				if len(stack) == 0 {
 					if trailer {
 						s.sections++
+					}
+					// Ямар ч stream-ийн (ба толийн) /DecodeParms: /Columns шууд бүхэл 1…maxStreamColumns, уншигчийн resolve
+					// хийдэг лавлагаагүй — уншигч /Type-ийг шалгахаас өмнө stream-ийг нээж болно (pdfwork measure).
+					if info.parmsLibRef || info.columnsBad || info.columnsMax > maxStreamColumns {
+						return ErrStructure
 					}
 					if allowStream && !trailer && info.typ == "XRef" {
 						if err := s.xrefStm(info); err != nil {
@@ -320,6 +342,12 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 								info.indirect = true
 							}
 						}
+						if n := len(stack); n >= 2 && stack[0].dict && stack[0].key == "DecodeParms" {
+							info.parmsRef = true
+							if n == 2 && !stack[1].dict || stack[n-1].dict && (stack[n-1].key == "Predictor" || stack[n-1].key == "Columns") {
+								info.parmsLibRef = true
+							}
+						}
 						// /Filter [6 0 R] — digitorus Index()-ээр resolve хийж задална (DecodeParms-ийн гүн дэх лавлагаа,
 						// жишээ нь /JBIG2Globals, хууль ёсны тул зөвхөн Filter).
 						if len(stack) == 2 && stack[0].dict && stack[0].key == "Filter" {
@@ -357,6 +385,13 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 
 // noteScalar — дээд түвшний толийн (ба /Filter массивын) энгийн утгыг тэмдэглэнэ.
 func (s *nestScan) noteScalar(stack []nestFrame, info *objStmInfo, tok nestTok, val string) {
+	if n := len(stack); n >= 2 && stack[0].dict && stack[0].key == "DecodeParms" && stack[n-1].dict && stack[n-1].key == "Columns" {
+		if c, err := strconv.ParseInt(val, 10, 64); tok != tWord || err != nil || c < 1 {
+			info.columnsBad = true
+		} else {
+			info.columnsMax = max(info.columnsMax, c)
+		}
+	}
 	switch {
 	case len(stack) == 1 && stack[0].dict:
 		switch stack[0].key {
@@ -428,6 +463,9 @@ func (s *nestScan) objStm(b []byte, l *nestLex, info objStmInfo) error {
 		p++
 	}
 	if info.typ == "XRef" {
+		if info.parmsRef || info.columnsMax > maxPredictorColumns {
+			return ErrStructure
+		}
 		return s.xrefData(b[p:], info)
 	}
 	switch {

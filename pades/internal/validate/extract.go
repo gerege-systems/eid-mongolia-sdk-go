@@ -210,7 +210,7 @@ func extractWithBudget(doc []byte, p profile, b *pdfwork.Budget) (sigs []RawSign
 	for i := range sigs {
 		sigs[i].Visible = visible[uint32(sigs[i].objNum)] // #nosec G115 -- xref-ийн дугаар
 	}
-	if dss := extractDSS(c, c.Key(c.Key(rdr.Trailer(), "Root"), "DSS")); dss != nil {
+	if dss := extractDSS(c, pdfwork.NewStreamGuard(rdr, b), c.Key(c.Key(rdr.Trailer(), "Root"), "DSS")); dss != nil {
 		for i := range sigs {
 			sigs[i].DSS = dss
 		}
@@ -686,8 +686,12 @@ const (
 
 // extractDSS — /DSS-ийн stream-уудыг тайлж уншина. Задрахгүй / хязгаар хэтэрсэн мөрийг алгасна (LTV-д
 // «дутуу» болно — fail-closed). DSS байхгүй бол nil. Нэг массив дахь ижил объектын давхар заалтыг нэг удаа уншина;
-// /Certs → /OCSPs → /CRLs дарааллаар нийт maxDSSTotal-аас хэтрэх мөрийг алгасна.
-func extractDSS(c *pdfwork.Cache, dss pdf.Value) *RawDSS {
+// /Certs → /OCSPs → /CRLs дарааллаар нийт maxDSSTotal-аас хэтрэх мөрийг алгасна. Толгойн утга (/Length /Filter
+// /DecodeParms …) нь object stream доторх объект руу заасан stream-ийг уншихгүй — алгасна (нотолгоо алга: дүгнэлт
+// revocation_unavailable / LTV дутуу болж болох ч баримт PDF_INVALID болохгүй): уншигчийн Value.Reader эдгээрийг кэшгүй
+// resolve хийж, CheckStructure-ийн тоолоогүй гишүүн хайлт болдог (pdfwork.StreamGuard). eID-ийн бичигчид (core.AppendDSS)
+// /Length-ийг шууд бичдэг.
+func extractDSS(c *pdfwork.Cache, g *pdfwork.StreamGuard, dss pdf.Value) *RawDSS {
 	if dss.Kind() != pdf.Dict {
 		return nil
 	}
@@ -698,7 +702,7 @@ func extractDSS(c *pdfwork.Cache, dss pdf.Value) *RawDSS {
 		seen := map[uint32]bool{}
 		for i := 0; i < arr.Len() && i < maxDSSItems; i++ {
 			e := c.Index(arr, i)
-			if e.Kind() != pdf.Stream {
+			if e.Kind() != pdf.Stream || g.Unsafe(e) {
 				continue
 			}
 			ptr := e.GetPtr()

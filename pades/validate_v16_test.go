@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ func v16Cases() []vCase {
 		in("dss-tsa-no-revocation"),                                            // TSA-ийн нотолгоо алга → revocation_unavailable
 		in("dss-tsa-crl-only"),                                                 // TSA-д зөвхөн цэвэр 04 CRL → valid
 		in("dss-tsa-merge-ocsp-unspecified-crl-cessation"),                     // TSA: OCSP revoked T+3с шалтгаангүй + CRL T+3с cessation → timestamp_invalid
+		in("dss-ocsp-stream-predictor"),                                        // иргэний цорын ганц (good) OCSP: /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >> → уншихгүй → revocation_unavailable
 		in("dss-tsa-merge-ocsp-cessation-crl-unspecified"),                     // урвуу: OCSP cessation + CRL шалтгаангүй → timestamp_invalid
 		{Name: "online-ocsp-unknown", Input: "golden/output/quartz-pdf13.pdf"}, // онлайн OCSP unknown → CRL (404) → DSS → valid
 		in("objstm-chunked-large"),                                             // 550 хуудас, 55k tag объект, ObjStm бүр 200 гишүүн (нэг дамжлагын хилийн ~95%), B-B → задарна
@@ -177,6 +179,10 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		"dss-ocsp-delegated-no-eku":   citOCSP(delegated(p.ca04, false, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
 		"dss-ocsp-delegated-expired":  citOCSP(delegated(p.ca04, true, true, nb, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), ocsp.Good, time.Time{}, cit.SerialNumber)),
 		"dss-ocsp-delegated-other-ca": citOCSP(delegated(ca05, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-stream-predictor": func() []byte {
+			leaf := tOCSP(t, p, p.ca04.cert, cit.SerialNumber, ocsp.Good, fresh, fresh.Add(day), time.Time{})
+			return vPredictorStream(t, citOCSP(leaf), leaf)
+		}(),
 
 		"dss-tsa-revoked":                           tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(-time.Hour))),
 		"dss-tsa-revoked-after-signing":             tsaDSS(tsaOCSP(ocsp.Revoked, T.Add(3*time.Second))),
@@ -607,4 +613,50 @@ func TestValidatePDFOnlineOCSPUnknownFallsBack(t *testing.T) {
 		s.Certificate == nil || s.Certificate.Revocation.Status != "good" {
 		t.Fatalf("%s %v %+v", s.Indication, s.Problems, s.Certificate)
 	}
+}
+
+// vPredictorStream — doc-ийн сүүлийн (core.AppendDSS-ийн бичсэн, сонгодог xref-тэй DSS-only) revision-д der-ийн stream-ийг
+// `/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>` (PNG Up, мөр бүр 1 байт) хэлбэрээр дахин бичнэ —
+// толь нь лавлагаагүй тул revision-ий дүрэм (шинэ LTV stream: зөвхөн /Length /Filter /DecodeParms, ref-гүй) зөвшөөрнө;
+// predictor-тэй stream-ийг Go уншихгүй (pdfwork.StreamGuard), predictor-ийг задалдаг порт OCSP-г уншина. revision-ий xref
+// offset ба startxref-ийг шинэчилнэ.
+func vPredictorStream(t *testing.T, doc, der []byte) []byte {
+	t.Helper()
+	old := append([]byte(fmt.Sprintf("<< /Length %d >>\nstream\n", len(der))), der...)
+	at := bytes.LastIndex(doc, old)
+	sx := bytes.LastIndex(doc, []byte("startxref\n"))
+	xr := bytes.LastIndex(doc, []byte("\nxref\n"))
+	if at < 0 || sx < 0 || xr < at {
+		t.Fatalf("OCSP stream / classic xref not found (at %d, xref %d)", at, xr)
+	}
+	var rows []byte
+	prev := byte(0)
+	for _, c := range der {
+		rows = append(rows, 2, c-prev) // PNG Up: Columns 1, өмнөх мөрөөс зөрүү
+		prev = c
+	}
+	enc := zdeflate(rows)
+	repl := append([]byte(fmt.Sprintf("<< /Length %d /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >> >>\nstream\n", len(enc))), enc...)
+	delta := len(repl) - len(old)
+	var b bytes.Buffer
+	b.Write(doc[:at])
+	b.Write(repl)
+	b.Write(doc[at+len(old) : xr+1])
+	// xref хэсгийн мөрүүд: «start count» эсвэл «0000012345 00000 n » (20 байт).
+	for _, ln := range strings.SplitAfter(string(doc[xr+1:sx]), "\n") {
+		var off, gen int
+		var kind string
+		if len(ln) == 20 {
+			if n, _ := fmt.Sscanf(ln, "%010d %05d %1s", &off, &gen, &kind); n == 3 && kind == "n" && off > at {
+				ln = fmt.Sprintf("%010d %05d n \n", off+delta, gen)
+			}
+		}
+		b.WriteString(ln)
+	}
+	var sxv int
+	if _, err := fmt.Sscanf(string(doc[sx+len("startxref\n"):]), "%d", &sxv); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(&b, "startxref\n%d\n%%%%EOF\n", sxv+delta)
+	return b.Bytes()
 }
