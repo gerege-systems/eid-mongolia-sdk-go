@@ -71,6 +71,8 @@ func v16Cases() []vCase {
 		in("dss-tsa-crl-only"),                                                 // TSA-д зөвхөн цэвэр 04 CRL → valid
 		in("dss-tsa-merge-ocsp-unspecified-crl-cessation"),                     // TSA: OCSP revoked T+3с шалтгаангүй + CRL T+3с cessation → timestamp_invalid
 		in("dss-ocsp-stream-predictor"),                                        // иргэний цорын ганц (good) OCSP: /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >> → уншихгүй → revocation_unavailable
+		in("stream-predictor-columns-over-cap"),                                // гарын үсгийн дараах revision-д зураг: /DecodeParms << /Predictor 12 /Columns 2097152 >> → PDF_INVALID
+		in("stream-predictor-columns-at-cap"),                                  // ижил, /Columns 1048576 (2^20, хил) → бүтэц зөвшөөрөгдөнө (modified_after_signing)
 		in("dss-tsa-merge-ocsp-cessation-crl-unspecified"),                     // урвуу: OCSP cessation + CRL шалтгаангүй → timestamp_invalid
 		{Name: "online-ocsp-unknown", Input: "golden/output/quartz-pdf13.pdf"}, // онлайн OCSP unknown → CRL (404) → DSS → valid
 		in("objstm-chunked-large"),                                             // 550 хуудас, 55k tag объект, ObjStm бүр 200 гишүүн (нэг дамжлагын хилийн ~95%), B-B → задарна
@@ -174,11 +176,13 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		"dss-crl-unknown-critical": citCRL(crl(p.ca04, []pkix.Extension{{Id: unknown, Critical: true, Value: []byte{0x05, 0x00}}})),
 		"dss-crl-national-shape":   citCRL(crl(p.ca04, nil, national(900001), national(900002))),
 
-		"dss-ocsp-delegated":          citOCSP(delegated(p.ca04, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
-		"dss-ocsp-delegated-nocheck":  citOCSP(delegated(p.ca04, true, false, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
-		"dss-ocsp-delegated-no-eku":   citOCSP(delegated(p.ca04, false, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
-		"dss-ocsp-delegated-expired":  citOCSP(delegated(p.ca04, true, true, nb, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), ocsp.Good, time.Time{}, cit.SerialNumber)),
-		"dss-ocsp-delegated-other-ca": citOCSP(delegated(ca05, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated":                citOCSP(delegated(p.ca04, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-nocheck":        citOCSP(delegated(p.ca04, true, false, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-no-eku":         citOCSP(delegated(p.ca04, false, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-expired":        citOCSP(delegated(p.ca04, true, true, nb, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"dss-ocsp-delegated-other-ca":       citOCSP(delegated(ca05, true, true, nb, na, ocsp.Good, time.Time{}, cit.SerialNumber)),
+		"stream-predictor-columns-over-cap": vPredictorImage(t, base, 2097152),
+		"stream-predictor-columns-at-cap":   vPredictorImage(t, base, 1048576),
 		"dss-ocsp-stream-predictor": func() []byte {
 			leaf := tOCSP(t, p, p.ca04.cert, cit.SerialNumber, ocsp.Good, fresh, fresh.Add(day), time.Time{})
 			return vPredictorStream(t, citOCSP(leaf), leaf)
@@ -659,4 +663,12 @@ func vPredictorStream(t *testing.T, doc, der []byte) []byte {
 	}
 	fmt.Fprintf(&b, "startxref\n%d\n%%%%EOF\n", sxv+delta)
 	return b.Bytes()
+}
+
+// vPredictorImage — base-ийн (гарын үсэгтэй) ард зурагтай incremental revision: /Width = /Columns = columns,
+// /DecodeParms << /Predictor 12 /Columns columns >>, өгөгдөл нь жижиг (бүтцийн шалгалт л; зургийг хэн ч задлахгүй).
+func vPredictorImage(t *testing.T, base []byte, columns int) []byte {
+	t.Helper()
+	return vAppendObject(t, base, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height 1 /ColorSpace /DeviceGray "+
+		"/BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns %d >> /Length %%d >>", columns, columns), zdeflate([]byte{2, 0}))
 }
