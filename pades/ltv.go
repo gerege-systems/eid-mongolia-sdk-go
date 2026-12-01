@@ -313,15 +313,17 @@ func fetchOCSP(ctx context.Context, f *fetcher, url string, c, issuer *x509.Cert
 	return der, resp, nil
 }
 
-// crlCovers — der нь c-ийн олгогчийн (нэр/AKI, гарын үсэг шалгасан) CRL, nextUpdate-тэй, одоо шинэлэг
-// (validate.FreshAt), c-г агуулаагүй. c жагсаалтад байвал ErrCertificateRevoked.
+// crlCovers — der нь c-ийн олгогчийн (нэр/AKI, гарын үсэг шалгасан), хүрээ нь c-г бүрэн агуулсан (validate.CRLScopeOf)
+// CRL, nextUpdate-тэй, одоо шинэлэг (validate.FreshAt), c-г агуулаагүй. c жагсаалтад байвал (delta / onlySomeReasons
+// CRL-д ч) ErrCertificateRevoked.
 func crlCovers(der []byte, c, issuer *x509.Certificate, now time.Time) (bool, error) {
 	crl, err := x509.ParseRevocationList(der)
-	if err != nil || !validate.CRLFor(crl, c, issuer) {
+	if err != nil {
 		return false, nil
 	}
-	if _, listed := validate.CRLListed(crl, c); listed {
+	scope := validate.CRLScopeOf(crl, c, issuer)
+	if _, _, listed := validate.CRLRevokedIn(crl, c, scope); listed {
 		return false, ErrCertificateRevoked
 	}
-	return !crl.NextUpdate.IsZero() && validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now), nil
+	return scope == validate.CRLComplete && !crl.NextUpdate.IsZero() && validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now), nil
 }

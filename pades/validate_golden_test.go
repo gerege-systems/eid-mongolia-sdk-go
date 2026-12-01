@@ -95,7 +95,7 @@ func vCases() []vCase {
 		{Name: "encrypted-aes-128", Input: "validate/input/encrypted-aes-128.pdf", Offline: true},
 		{Name: "encrypted-aes-256", Input: "validate/input/encrypted-aes-256.pdf", Offline: true},
 		{Name: "encrypted-user-password", Input: "validate/input/encrypted-rc4-128-userpw.pdf", Offline: true},
-	}, append(append(v4Cases(), sealVCases()...), hardeningVCases()...)...)
+	}, append(append(append(v4Cases(), sealVCases()...), hardeningVCases()...), v16Cases()...)...)
 }
 
 // vResponses — онлайн тохиолдлын OCSP/CRL хариу (тестийн 04-ийн түлхүүрээр). Шалгах цаг = goldenNow.
@@ -131,6 +131,8 @@ func vResponses(t *testing.T, p *goldenPKI) map[string][]vHTTP {
 		"online-revoked": {{http.MethodPost, ocspURL, req, resp(ocsp.Revoked, goldenTime.Add(-time.Hour).UTC())}},
 		// Цагийн тэмдгээс (T+1с) хойш цуцлагдсан: гарын үсэг хүчинтэй хэвээр.
 		"online-revoked-after-signing": {{http.MethodPost, ocspURL, req, resp(ocsp.Revoked, goldenTime.Add(3*time.Second).UTC())}},
+		// OCSP «unknown» — хариугүйтэй адил: CDP CRL (404) → DSS-ийн хүчинтэй нотолгоо (corpus v16).
+		"online-ocsp-unknown": {{http.MethodPost, ocspURL, req, resp(ocsp.Unknown, time.Time{})}},
 		// OCSP хариугүй (404) → CDP CRL.
 		"online-crl-revoked": {{http.MethodGet, crlURL, nil, crl(x509.RevocationListEntry{SerialNumber: cit.SerialNumber,
 			RevocationTime: goldenTime.Add(-2 * time.Hour).UTC()})}},
@@ -282,6 +284,9 @@ func vUpdate(t *testing.T, mpath string) {
 		write(name+".pdf", b)
 	}
 	for name, b := range hardeningVInputs(t, p) {
+		write(name+".pdf", b)
+	}
+	for name, b := range v16Inputs(t, p) {
 		write(name+".pdf", b)
 	}
 
@@ -450,4 +455,4 @@ func (ht handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // validateCorpusVersion — pades/testdata/validate-ийн хувилбар (README); шинэ тохиолдол нэмэх эсвэл хүлээгдэх тайлан
 // өөрчлөгдөх бүрд өсгөнө.
-const validateCorpusVersion = 15
+const validateCorpusVersion = 16

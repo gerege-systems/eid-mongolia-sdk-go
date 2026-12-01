@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"golang.org/x/crypto/ocsp"
@@ -120,12 +119,7 @@ func newDSSStatus(raws []validate.RawSignature, now func() time.Time) *dssStatus
 
 func (s *dssStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) (validate.CertStatus, error) {
 	now := s.now()
-	var revoked *time.Time
-	markRevoked := func(t time.Time) {
-		if revoked == nil || t.Before(*revoked) {
-			revoked = &t
-		}
-	}
+	var st validate.CertStatus // цуцалсан нотолгоонуудын нэгтгэл (validate.CertStatus.AddRevocation)
 	good := false
 	if s.dss == nil {
 		return validate.CertStatus{}, nil
@@ -144,25 +138,27 @@ func (s *dssStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) (va
 		}
 		switch resp.Status {
 		case ocsp.Revoked:
-			markRevoked(resp.RevokedAt)
+			st.AddRevocation(resp.RevokedAt, resp.RevocationReason)
 		case ocsp.Good:
 			good = good || validate.FreshAt(resp.ThisUpdate, resp.NextUpdate, at, now)
 		}
 	}
 	for i := range s.dss.CRLs {
-		if !s.dss.CRLMatches(i, cert, issuer) {
+		// Хүрээ (validate.CRLScopeOf): бүрэн CRL — revoked эсвэл good; delta / onlySomeReasons — зөвхөн revoked.
+		scope := s.dss.CRLScope(i, cert, issuer)
+		if scope == validate.CRLOutOfScope {
 			continue
 		}
 		crl := s.dss.CRL(i)
-		if t, listed := validate.CRLListed(crl, cert); listed {
-			markRevoked(t)
-		} else {
+		if t, reason, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
+			st.AddRevocation(t, reason)
+		} else if scope == validate.CRLComplete {
 			good = good || validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, at, now)
 		}
 	}
 	switch {
-	case revoked != nil:
-		return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: *revoked}, nil
+	case st.Revoked:
+		return st, nil
 	case good:
 		return validate.CertStatus{Issued: true}, nil
 	}
@@ -179,10 +175,8 @@ func ocspFor(der []byte, cert, issuer *x509.Certificate) (*ocsp.Response, bool) 
 	return resp, true
 }
 
-// responderOK — OCSP хариуг олгогч өөрөө, эсвэл олгогчийн гаргасан id-kp-OCSPSigning EKU-тэй responder зурсан.
+// responderOK — OCSP хариуг олгогч өөрөө, эсвэл олгогчийн delegated responder (id-kp-OCSPSigning, id-pkix-ocsp-nocheck,
+// producedAt-д хүчинтэй) зурсан — validate.OCSPResponderOK.
 func responderOK(resp *ocsp.Response, issuer *x509.Certificate) bool {
-	if resp.Certificate == nil || resp.Certificate.Equal(issuer) {
-		return true
-	}
-	return slices.Contains(resp.Certificate.ExtKeyUsage, x509.ExtKeyUsageOCSPSigning)
+	return validate.OCSPResponderOK(resp, issuer)
 }

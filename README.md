@@ -1013,7 +1013,7 @@ for _, s := range rep.Signatures {
   хугацаа (цагийн тэмдгийн цагт), RFC 3161 токен (TSA гинж, critical timeStamping EKU), гарын үсгийн ДАРААХ revision бүр зөвхөн
   eID-ийн гарын үсэг/LTV-ийн зөвшөөрөгдсөн хэлбэр (бусад → `modified_after_signing`), харагдах гарын үсэг (APPEARANCE_SPEC
   §5), LTV-ийн бүрэн байдал (`ltv`).
-- Цуцлалт (eID-ийн 04/05-аас гарсан гэрчилгээнд): онлайн — AIA OCSP, эс бөгөөс CDP CRL (олгогчийн гарын үсэгтэй); хариугүй
+- Цуцлалт (eID-ийн 04/05-аас гарсан гэрчилгээнд): онлайн — AIA OCSP (`unknown` хариу — хариугүйтэй адил), эс бөгөөс CDP CRL (олгогчийн гарын үсэгтэй); хариугүй
   эсвэл `Offline: true` бол баримтын DSS. Аль нь ч үгүй → `revocation_unavailable` (indeterminate). Цагийн тэмдгээс хойш
   цуцлагдсан → `revoked_after_signing` (хүчинтэй хэвээр). Сүлжээгээр зөвхөн гэрчилгээний serial (OCSP) явна, баримт биш.
 - Цуцлалтын нотолгооны дүрэм (v0.7.2): OCSP нь ЭНЭ гэрчилгээнийх (CertID = гинжийн олгогчийн нэр/түлхүүрийн hash +
@@ -1021,6 +1021,17 @@ for _, s := range rep.Signatures {
   (5 мин хүлцэл), nextUpdate өнгөрөөгүй, thisUpdate ≤ 24 цагийн өмнө эсвэл thisUpdate…nextUpdate нь шалгах цагийг хамарна
   (шалгах цаг = итгэмжлэгдсэн цагийн тэмдгийн цаг, эс бөгөөс `Time`/одоо). Эс бөгөөс тооцохгүй → `revocation_unavailable`.
   Олгогчийн гарын үсэгтэй «revoked» нотолгоо (OCSP эсвэл CRL, онлайн эсвэл DSS) нь «good»-ийг үргэлж давна.
+- CRL-ийн хүрээ, OCSP responder, TSA (validate корпус v16): CRL нь гэрчилгээг хамрах ёстой (RFC 5280 §6.3.3) — олгогч
+  `cRLSign`-тэй; Issuing Distribution Point-ийн `onlyContainsUserCerts`/`onlyContainsCACerts` гэрчилгээний төрөлтэй,
+  distributionPoint нэр гэрчилгээний CDP-тэй таарна; indirect CRL, үл мэдэх critical өргөтгөл (CRL эсвэл мөрийн) → тооцохгүй;
+  delta CRL, `onlySomeReasons` ба гэрчилгээний CDP-ийн `reasons`-аар хязгаарлагдсан DP → зөвхөн «revoked» нотолгоо, «good»
+  биш; xref-ийн заасан `/Type /ObjStm` stream `/Extends`-тэй бол `PDF_INVALID`. OCSP-г олгогч өөрөө эсвэл түүний delegated responder
+  зурна: олгогчийн гаргасан, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`-тэй (RFC 6960-аас хатуу: nocheck-гүй responder-ийн
+  хариуг ашиглахгүй — eID-ийн responder nocheck-тэй; бусад нотолгоо алга бол `revocation_unavailable`, алдаа биш), хариуны
+  producedAt-д хүчинтэй. Цагийн тэмдгийн TSA-ийн гэрчилгээг ижил эх сурвалжаар (онлайн → DSS, genTime-д) шалгана:
+  genTime-аас ХОЙШ `affiliationChanged`/`superseded`/`cessationOfOperation`-оор цуцлагдсан бол цагийн тэмдэг хүчинтэй хэвээр
+  (RFC 3161 §4 — ажлаас гарсан TSA); genTime-д/өмнө, эсвэл `keyCompromise`/`cACompromise`/unspecified/шалтгаангүй →
+  цагийн тэмдэгт итгэхгүй (`timestamp_invalid`); тогтоогдоогүй → `revocation_unavailable`.
 - **Итгэлгүй PDF.** `Prepare`/`ValidatePDF`/`Verify`/`Complete` задлахын өмнө массив/толийн давхарлалтыг
   (`> 256` → `Prepare`/`ValidatePDF`/`Verify`-д `PDF_INVALID`, `Complete`-д `STATE_INVALID`; аль алинд
   `errors.Is(err, pades.ErrPDFStructure)`) шалгадаг (v0.7.2; өмнө нь ~2 MB `[[[…` баримт
@@ -1030,7 +1041,9 @@ for _, s := range rep.Signatures {
 - **Хатууруулалтын хязгаар (validate корпус v14).** Задлахын өмнө: xref хэсэг ≤ 128 (trailer + xref stream), xref stream-ийн
   `/W` элемент бүр 0…8 байт, нийлбэр > 0, `/Index`-ийн start + count ≤ 2^21, бүх xref stream-ийн мөр ≤ 2^21, xref/object
   stream ганц шүүлтүүртэй, задалсан xref + object stream нийт ≤ 32 MiB, object stream-ийн гишүүн хайлтын ажил (толгойн хос ×
-  задалсан урт, нийлбэр) ≤ 1 GiB → эс бөгөөс `PDF_INVALID`. Гарын үсэг бүрд: CMS-д (ба цагийн тэмдгийн токенд) ≤ 32
+  задалсан урт, нийлбэр)-ын оронд корпус v16-аас: Σ хос² ≤ 2^25 ба Σ (гишүүн бүрд хүрэх задалсан байт + 32 × шахсан байт)
+  ≤ 2^33, Σ хос × max(задалсан, шахсан урт) ≤ 2^30 (ганц ObjStm ≤ 5 792 гишүүн), xref-ийн заасан `/Type /ObjStm`
+  `/Extends`-гүй → эс бөгөөс `PDF_INVALID`. Гарын үсэг бүрд: CMS-д (ба цагийн тэмдгийн токенд) ≤ 32
   гэрчилгээ, RSA модуль ≤ 8192 бит, илтгэгч ≤ 2^32−1, гэрчилгээ/TSTInfo-ийн serial ≤ 160 бит → эс бөгөөс
   `malformed_signature` (цагийн тэмдэг → `timestamp_invalid`). DSS: массив бүрд ≤ 64 мөр, тус бүр ≤ 1 MiB, нийт тайлсан
   ≤ 8 MiB, нэг массивт хоёр удаа заасан stream-ийг нэг удаа; OCSP/CRL бүрийг нэг шалгалтад нэг удаа задалж шалгана.

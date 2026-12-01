@@ -99,9 +99,14 @@ func newPKI(t *testing.T) *pki {
 type fakeStatus struct {
 	st  CertStatus
 	err error
+	// tsa — TSA-ийн (timeStamping EKU) гэрчилгээний төлөв; nil бол st/err (бүх гэрчилгээнд ижил).
+	tsa *CertStatus
 }
 
-func (f fakeStatus) CertStatus(_, _ *x509.Certificate, _ time.Time) (CertStatus, error) {
+func (f fakeStatus) CertStatus(cert, _ *x509.Certificate, _ time.Time) (CertStatus, error) {
+	if f.tsa != nil && usageOf(cert) == "timestamp" {
+		return *f.tsa, nil
+	}
 	return f.st, f.err
 }
 
@@ -284,8 +289,10 @@ func TestValidatePDFRevocation(t *testing.T) {
 	p := newPKI(t)
 	withTSA := signPDF(t, minimalPDF(t), p.leaf, []*x509.Certificate{p.issuing.cert}, tsaServer(t, p.tsa, p.issuing.cert))
 	noTSA := signPDF(t, minimalPDF(t), p.leaf, []*x509.Certificate{p.issuing.cert}, "")
-	before := fakeStatus{st: CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(-time.Hour)}}
-	after := fakeStatus{st: CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(time.Hour)}}
+	// TSA-ийн төлөв тусдаа (good): цуцлалт зөвхөн гарын үсэг зурагчийнх (TSA-ийн цуцлалт — TestValidatePDFTSARevocation).
+	tsaGood := &CertStatus{Issued: true}
+	before := fakeStatus{st: CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(-time.Hour)}, tsa: tsaGood}
+	after := fakeStatus{st: CertStatus{Issued: true, Revoked: true, RevokedAt: time.Now().Add(time.Hour)}, tsa: tsaGood}
 
 	cases := map[string]struct {
 		doc     []byte

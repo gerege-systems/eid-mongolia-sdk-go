@@ -149,12 +149,19 @@ func (s *onlineStatus) CertStatus(cert, issuer *x509.Certificate, at time.Time) 
 	if !ok {
 		st, ok = s.crl(cert, issuer)
 	}
-	if s.fallback != nil && (!ok || !st.Revoked) {
+	// Онлайн «revoked» (түлхүүр алдагдаагүй шалтгаантай) бол DSS-ийн цуцалсан нотолгоог мөн нэгтгэнэ — DSS-д keyCompromise
+	// байвал TSA-ийн цагийн тэмдэгт итгэхгүй (validate.BenignTSARevocation).
+	if s.fallback != nil && (!ok || !st.Revoked || validate.BenignTSARevocation(st.RevokedAt, st.Reason, time.Time{})) {
 		fst, err := s.fallback.CertStatus(cert, issuer, at)
 		if err != nil {
 			return validate.CertStatus{}, err
 		}
-		if !ok || fst.Revoked {
+		switch {
+		case !ok:
+			st = fst
+		case fst.Revoked && st.Revoked:
+			st.AddRevocation(fst.RevokedAt, fst.Reason)
+		case fst.Revoked:
 			st = fst
 		}
 	}
@@ -172,7 +179,9 @@ func (s *onlineStatus) now() time.Time {
 const onlineOCSPMaxBytes = 16 << 10
 
 // ocsp — AIA responder бүрээс; олгогч эсвэл олгогчийн id-kp-OCSPSigning responder зурсан, CertID = энэ гэрчилгээ +
-// олгогч. revoked — шууд; good — одоо шинэлэг (validate.FreshAt); unknown → Issued=false (олгогч энэ serial-ийг мэдэхгүй).
+// олгогч. revoked — шууд; good — одоо шинэлэг (validate.FreshAt); unknown — хариугүйтэй адил: дараагийн URL, дараа нь CDP
+// CRL, дараа нь DSS (responder serial-ийг мэдэхгүй эсвэл хугацаа нь дууссан гэрчилгээнд хариулахаа больсон нь DSS-ийн
+// хүчинтэй нотолгоог арчихгүй; corpus v16). Гарын үсэг зурагч, CA, TSA-д ижил.
 func (s *onlineStatus) ocsp(cert, issuer *x509.Certificate) (validate.CertStatus, bool) {
 	req, err := ocsp.CreateRequest(cert, issuer, nil)
 	if err != nil {
@@ -193,14 +202,13 @@ func (s *onlineStatus) ocsp(cert, issuer *x509.Certificate) (validate.CertStatus
 		}
 		switch {
 		case resp.Status == ocsp.Revoked:
-			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: resp.RevokedAt}, true
+			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: resp.RevokedAt, Reason: resp.RevocationReason}, true
 		case !validate.FreshAt(resp.ThisUpdate, resp.NextUpdate, now, now):
 			continue
 		case resp.Status == ocsp.Good:
 			return validate.CertStatus{Issued: true}, true
-		default:
-			return validate.CertStatus{}, true
 		}
+		// unknown (эсвэл бусад) — нотолгоо биш.
 	}
 	return validate.CertStatus{}, false
 }
@@ -215,13 +223,17 @@ func (s *onlineStatus) crl(cert, issuer *x509.Certificate) (validate.CertStatus,
 			continue
 		}
 		crl, err := x509.ParseRevocationList(der)
-		if err != nil || !validate.CRLFor(crl, cert, issuer) {
+		if err != nil {
 			continue
 		}
-		if t, listed := validate.CRLListed(crl, cert); listed {
-			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: t}, true
+		scope := validate.CRLScopeOf(crl, cert, issuer)
+		if scope == validate.CRLOutOfScope {
+			continue
 		}
-		if validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now) {
+		if t, reason, listed := validate.CRLRevokedIn(crl, cert, scope); listed {
+			return validate.CertStatus{Issued: true, Revoked: true, RevokedAt: t, Reason: reason}, true
+		}
+		if scope == validate.CRLComplete && validate.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now) {
 			return validate.CertStatus{Issued: true}, true
 		}
 	}

@@ -28,13 +28,18 @@ import (
 // cannot read (not a /Type /ObjStm stream, undecodable) fails every lookup in every reader and is skipped. Containers
 // are checked in the order of their first member's object number. xref fields are read with reflect, as in
 // checkObjStmGraph (missing field → fail-closed). The native SDKs' Structure.checkObjStmIDs is identical.
-func checkObjStmIDs(doc []byte) (err error) {
+func checkObjStmIDs(doc []byte) error { return checkObjStmIDsWith(doc, pdfwork.NewBudget()) }
+
+// checkObjStmIDsWith — checkObjStmIDs over budget b. Recover as checkObjStmGraph (graphRecovered): a library panic is
+// left to the caller (it makes the document PDF_INVALID), the reader's work limit or a runtime.Error is ErrStructure —
+// fail closed, never "accepted" (corpus v16; it was nil).
+func checkObjStmIDsWith(doc []byte, b *pdfwork.Budget) (err error) {
 	defer func() {
-		if recover() != nil {
-			err = nil // the caller makes a document the library panics on PDF_INVALID
+		if r := recover(); r != nil {
+			err = graphRecovered(r)
 		}
 	}()
-	r, err := pdfwork.Open(doc, pdfwork.NewBudget())
+	r, err := pdfwork.Open(doc, b)
 	if err != nil {
 		return nil
 	}
@@ -83,7 +88,8 @@ func checkObjStmIDs(doc []byte) (err error) {
 // ok = false when c is not a readable /Type /ObjStm stream (the library panics or the data cannot be decoded).
 func objStmHeaderIDs(r *pdf.Reader, c int) (ids []int64, ok bool, err error) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			pdfwork.Rethrow(r) // the work limit is not "unreadable": checkObjStmIDsWith makes it ErrStructure
 			ids, ok, err = nil, false, nil
 		}
 	}()

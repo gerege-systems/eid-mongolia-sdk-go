@@ -16,7 +16,8 @@ import (
 // дотор байж болохгүй тул хууль ёсны баримтад эдгээр гардаггүй — fail-closed (ErrStructure):
 //   - агуулагч stream нь өөрөө ObjStm доторх объект;
 //   - агуулагч (ба /Extends-ээр холбогдсон) stream-ийн толгойн аль нэг лавлагаа ObjStm доторх объект руу заасан;
-//   - /Extends мөчлөг эсвэл maxObjStmChain-аас урт гинж.
+//   - /Extends мөчлөг эсвэл maxObjStmChain-аас урт гинж;
+//   - xref-ийн заасан /Type /ObjStm агуулагч /Extends-тэй (corpus v16).
 //
 // Үүний дараа ObjStm доторх объектын resolve нь агуулагч (энгийн объект) + толгойн энгийн объектуудаар хязгаарлагдана.
 // digitorus xref-ийн талбаруудыг (inStream, stream, ptr) экспортлодоггүй тул reflect-ээр (зөвхөн унших) авна —
@@ -74,6 +75,15 @@ func checkObjStmGraph(doc []byte) (err error) {
 				return ErrStructure
 			}
 			ext := hdr.MapIndex(reflect.ValueOf("Extends").Convert(hdr.Type().Key()))
+			// xref-ийн заасан /Type /ObjStm агуулагч /Extends-тэй: гишүүнийг толгойгоос олоогүй бол уншигч гинжийн дараагийн
+			// ObjStm-ийг задалж хайна — хайлт бүр бүх гинжийг уншина (64 × 512 гишүүн, бүх xref эхний stream рүү — минут),
+			// chargeObjStm үүнийг тооцдоггүй. Хууль ёсны бичигчид /Extends ашигладаггүй (validate-ийн revision задлагч ч
+			// дэмждэггүй) тул fail-closed (corpus v16). /Type /ObjStm биш агуулагчийн гишүүнийг уншигч олохгүй (panic →
+			// PDF_INVALID); түүний гинжийг доор өмнөх шигээ (pdfwork-ийн төсөвтэй) шалгана. /Type-ийг толгойн лавлагааг (дээр)
+			// шалгасны дараа л уншина.
+			if p == c && ext.IsValid() && v.Key("Type").Name() == "ObjStm" {
+				return ErrStructure
+			}
 			if !ext.IsValid() || ext.Elem().Kind() != reflect.Struct || ext.Elem().Type().Name() != "objptr" {
 				break
 			}
