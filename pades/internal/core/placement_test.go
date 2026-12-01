@@ -458,11 +458,11 @@ func runPlacementVector(t *testing.T, v placementVector) placeExpect {
 	if err != nil {
 		t.Fatalf("%s: %v", v.Name, err)
 	}
-	page, ok := nthPage(inc.root().Key("Pages"), v.Page)
-	if !ok {
+	page, ok, err := nthPage(inc.cache, inc.root().Key("Pages"), v.Page)
+	if err != nil || !ok {
 		t.Fatalf("%s: page %d", v.Name, v.Page)
 	}
-	box, rot, err := pageGeometry(page)
+	box, rot, err := pageGeometry(inc.cache, page)
 	if err != nil {
 		t.Fatalf("%s: %v", v.Name, err)
 	}
@@ -605,8 +605,8 @@ func FuzzOccupancy(f *testing.F) {
 		if err != nil {
 			return
 		}
-		page, ok := nthPage(inc.root().Key("Pages"), 1)
-		if !ok {
+		page, ok, err := nthPage(inc.cache, inc.root().Key("Pages"), 1)
+		if err != nil || !ok {
 			return
 		}
 		occ, err := Occupancy(page, [4]int{0, 0, 61200, 79200})

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/core"
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/validate"
 )
 
@@ -58,18 +59,23 @@ func SuggestPlacement(doc []byte, a Appearance) (Suggestion, error) {
 	if encrypted(doc) {
 		return Suggestion{}, newErr(CodePDFEncrypted, "шифрлэгдсэн PDF дэмжигдэхгүй", nil)
 	}
-	sigs, _, _, err := scanSignatures(doc)
+	budget := pdfwork.NewBudget() // one work budget for every PDF read of this call (pdfwork)
+	pd := newPDFDoc(doc, budget)
+	sigs, _, _, err := scanSignaturesIn(pd)
 	if err != nil {
 		return Suggestion{}, newErr(CodePDFInvalid, "PDF биш эсвэл эвдэрсэн", err)
 	}
 	verifyURI := ""
 	if len(sigs) > 0 {
-		if id := docIDFromPage(doc); id != "" {
+		if id := docIDFromPageIn(pd); id != "" {
 			verifyURI = pageVerifyURL + id
 		}
 	}
+	if budget.Exceeded() {
+		return Suggestion{}, newErr(CodePDFInvalid, "PDF задлах ажлын хязгаар хэтэрлээ", nil)
+	}
 	w, h := core.Round100(a.Width), core.Round100(a.Height)
-	s, err := core.SuggestVisible(doc, verifyURI, a.Page, core.Round100(a.X), core.Round100(a.Y), w, h, a.Exact)
+	s, err := core.Op{Budget: budget}.SuggestVisible(doc, verifyURI, a.Page, core.Round100(a.X), core.Round100(a.Y), w, h, a.Exact)
 	if errors.Is(err, core.ErrAppearance) {
 		return Suggestion{}, newErr(CodeRequestInvalid, "appearance: "+strings.TrimPrefix(err.Error(), "pades: "), err)
 	}

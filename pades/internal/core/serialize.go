@@ -17,8 +17,9 @@ var errDepth = errors.New("pades: утга хэт гүн давхарласан"
 
 // serialize — digitorus serializeCatalogEntry-ийн fork: container объект доторх ШУУД утгыг дахин бичнэ,
 // өөр объект руу заасан утгыг (ptr ≠ container) "N G R" заалтаар үлдээнэ. Ялгаа: мөрийг hex-ээр (escape
-// алдаагүй), нэрийг #xx-ээр, бодит тоог exponent-гүй бичнэ; null заалтыг (байхгүй объект) "null".
-func serialize(w io.Writer, v pdf.Value, container uint32, depth int) error {
+// алдаагүй), нэрийг #xx-ээр, бодит тоог exponent-гүй бичнэ; null заалтыг (байхгүй объект) "null". Утгыг үйлдлийн
+// objCache-аар уншина (олон удаа заасан объект нэг удаа задлагдана).
+func serialize(c *objCache, w io.Writer, v pdf.Value, container uint32, depth int) error {
 	if depth > maxSerializeDepth {
 		return errDepth
 	}
@@ -50,7 +51,7 @@ func serialize(w io.Writer, v pdf.Value, container uint32, depth int) error {
 			if _, err = io.WriteString(w, " /"+escapeName(key)+" "); err != nil {
 				return err
 			}
-			if err = serialize(w, v.Key(key), container, depth+1); err != nil {
+			if err = serialize(c, w, c.key(v, key), container, depth+1); err != nil {
 				return err
 			}
 		}
@@ -65,7 +66,7 @@ func serialize(w io.Writer, v pdf.Value, container uint32, depth int) error {
 					return err
 				}
 			}
-			if err = serialize(w, v.Index(i), container, depth+1); err != nil {
+			if err = serialize(c, w, c.index(v, i), container, depth+1); err != nil {
 				return err
 			}
 		}

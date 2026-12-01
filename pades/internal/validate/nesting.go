@@ -47,7 +47,10 @@ func CheckStructure(doc []byte) error {
 	if s.bigSize || s.sections > maxXrefSections || s.xrefEntries > maxXrefSize {
 		return ErrStructure
 	}
-	return checkObjStmGraph(doc)
+	if err := checkObjStmGraph(doc); err != nil {
+		return err
+	}
+	return checkObjStmIDs(doc)
 }
 
 // MaxNesting — PDF объектын массив/толийн давхарлалтын дээд гүн. Жинхэнэ баримтад ~10-аас хэтрэхгүй; digitorus нэг

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -48,6 +49,9 @@ const (
 	qrMaxValueBytes = 2048
 	qrMaxPhotoBytes = 150 << 10
 	qrSaltLength    = 32
+	// qrMaxJSONDepth — header / payload-ийн массив / объектын үүр, гадна объект орно (System.Text.Json-ийн анхдагч, Swift /
+	// Kotlin-ийн хатуу задлагч, Java / .NET SDK).
+	qrMaxJSONDepth = 64
 )
 
 // «Миний QR»-ийн алдааны кодууд — *QRError.Code (CA гэрээ §6.2; TS / .NET SDK-д ижил). CA-ийн бусад код (403
@@ -457,6 +461,11 @@ func verifyQR(ctx context.Context, jws string, exp QRExpect, v *Validator) (*QRP
 	if err != nil {
 		return nil, err
 	}
+	// Хатуу JSON: хос үүсгээгүй surrogate escape хаана ч үгүй. Уншсан мөрүүдийг jsonString аль хэдийн татгалзсан (CLAIMS /
+	// DATA); энэ нь үл мэдэх claim-ийг (нэр, утга, ямар ч гүнд) барина — Go үүнийг U+FFFD болгож чимээгүй хүлээн авдаг байв.
+	if jsonLoneSurrogate(pb) {
+		return nil, qrErr(CodeQRJWSMalformed, "payload-д хос үүсгээгүй surrogate escape")
+	}
 	// 13.
 	subj := ParseSubject(leaf)
 	return &QRPresentation{
@@ -722,7 +731,7 @@ func parseQRData(raw json.RawMessage, d *QRData) ([]string, []byte, error) {
 			return nil, nil, bad("fields[%d]: түлхүүр 1–%d тэмдэгт биш", i, qrMaxKeyRunes)
 		}
 		for _, r := range f.Key {
-			if r <= 0x1F || (r >= 0x7F && r <= 0x9F) {
+			if r <= 0x1F || (r >= 0x7F && r <= 0x9F) || r == utf8.RuneError { // CA checkMyQRKey
 				return nil, nil, bad("fields[%d]: түлхүүрт удирдах тэмдэгт", i)
 			}
 		}
@@ -773,10 +782,14 @@ type jsonMember struct {
 	Val json.RawMessage
 }
 
-// jsonObject — нэг JSON объектыг гишүүдийн дарааллаар задална; давхардсан түлхүүр, илүү өгөгдөл → алдаа.
+// jsonObject — нэг JSON объектыг гишүүдийн дарааллаар задална; давхардсан түлхүүр, илүү өгөгдөл, qrMaxJSONDepth-ээс гүн
+// үүр → алдаа.
 func jsonObject(raw []byte) ([]jsonMember, error) {
 	if len(raw) == 0 {
 		return nil, errors.New("хоосон")
+	}
+	if !jsonDepthOK(raw, qrMaxJSONDepth) {
+		return nil, errors.New("JSON хэт гүн")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
@@ -821,9 +834,10 @@ func memberMap(ms []jsonMember) map[string]json.RawMessage {
 	return m
 }
 
-// jsonString — raw нь JSON мөр бол утга (null / тоо → false).
+// jsonString — raw нь JSON мөр бол утга (null / тоо → false). Хос үүсгээгүй surrogate escape-тэй мөр хүчинтэй биш (Go
+// encoding/json үүнийг U+FFFD болгодог — хатуу задлагчид татгалздаг).
 func jsonString(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || raw[0] != '"' {
+	if len(raw) == 0 || raw[0] != '"' || jsonLoneSurrogate(raw) {
 		return "", false
 	}
 	var s string
@@ -837,4 +851,75 @@ func jsonString(raw json.RawMessage) (string, bool) {
 func jsonInt(raw json.RawMessage) (int64, bool) {
 	n, err := strconv.ParseInt(string(raw), 10, 64)
 	return n, err == nil
+}
+
+// jsonDepthOK — raw (JSON текст)-ийн массив / объектын үүр ≤ limit (мөр доторх тэмдэгтийг тоолохгүй).
+func jsonDepthOK(raw []byte, limit int) bool {
+	depth, inString := 0, false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case inString:
+		case c == '[' || c == '{':
+			if depth++; depth > limit {
+				return false
+			}
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+	return true
+}
+
+// jsonLoneSurrogate — raw (JSON текст)-ийн аль нэг мөрөнд хос үүсгээгүй UTF-16 surrogate escape (\uD800–\uDFFF, дараа нь
+// хосын low surrogate escape шууд ирээгүй) байгаа эсэх.
+func jsonLoneSurrogate(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' || i+1 >= len(raw) {
+			continue
+		}
+		if raw[i+1] != 'u' {
+			i++
+			continue
+		}
+		r := hex4(raw[i+2:])
+		i += 5
+		if !utf16.IsSurrogate(r) {
+			continue
+		}
+		r2 := rune(-1)
+		if i+6 < len(raw) && raw[i+1] == '\\' && raw[i+2] == 'u' {
+			r2 = hex4(raw[i+3:])
+		}
+		if r >= 0xDC00 || r2 < 0xDC00 || r2 > 0xDFFF {
+			return true
+		}
+		i += 6
+	}
+	return false
+}
+
+// hex4 — b-ийн эхний 4 hex цифр (JSON-оор шалгасан) → утга; буруу бол -1.
+func hex4(b []byte) rune {
+	if len(b) < 4 {
+		return -1
+	}
+	var v rune
+	for _, c := range b[:4] {
+		switch {
+		case c >= '0' && c <= '9':
+			v = v<<4 | rune(c-'0')
+		case c >= 'a' && c <= 'f':
+			v = v<<4 | rune(c-'a'+10)
+		case c >= 'A' && c <= 'F':
+			v = v<<4 | rune(c-'A'+10)
+		default:
+			return -1
+		}
+	}
+	return v
 }
