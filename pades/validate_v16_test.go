@@ -79,6 +79,7 @@ const (
 	objStmWorkLimit        = 1 << 33
 	objStmPairReadsLimit   = 1 << 25
 	objStmCompressedWeight = 32
+	objStmPassLimit        = 3 << 30
 )
 
 // objStmStats — урьдчилсан шалгалтын ObjStm-ийн ажил (validate.chargeObjStm-тэй ижил): posSum = Σ First + offset,
@@ -192,7 +193,7 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 func v16Tagged(t *testing.T) []byte {
 	t.Helper()
 	doc, st := vTaggedPDF(62000, 200)
-	if st.v15 <= 1<<30 || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit {
+	if st.v15 <= 1<<30 || st.v15 > objStmPassLimit || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit {
 		t.Fatalf("tagged: ObjStm ажил %+v", st)
 	}
 	if err := validate.CheckStructure(doc); err != nil {
@@ -481,7 +482,8 @@ func zdeflate(b []byte) []byte {
 func TestObjStmWorkRealisticLarge(t *testing.T) {
 	doc, st := vTaggedPDF(150000, 200)
 	t.Logf("tagged: %d bytes, ObjStm %+v", len(doc), st)
-	if st.v15 <= 1<<30 || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit || len(doc) > validate.MaxPAdESInputBytes {
+	if st.v15 <= 1<<30 || st.v15 > objStmPassLimit || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit ||
+		len(doc) > validate.MaxPAdESInputBytes {
 		t.Fatalf("тестийн баримт: %d байт, %+v", len(doc), st)
 	}
 	start := time.Now()

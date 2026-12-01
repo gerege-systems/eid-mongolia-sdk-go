@@ -135,7 +135,8 @@ func TestObjStmWorkBoundary(t *testing.T) {
 		t.Fatalf("хос² хил дээр (n=%d): %v", n, err)
 	}
 	// Задлалт (maxObjStmWork = 2^33, шахсан байтын жин 32): literal давамгай өгөгдөл (~2.3:1) 200 гишүүн × 2.6 MB — хилд
-	// багтана (~0.9 × 2^33), × 3.2 MB — хэтэрнэ; урт match-тай (зай) 200 × 32 MiB — багтана.
+	// багтана (~0.9 × 2^33), × 3.2 MB — хэтэрнэ; урт match-тай (зай) 96 × 32 MiB — нэг дамжлагын хилд (Σ хос × max(n, c)
+	// ≤ 3 GiB) багтана, 97 × 32 MiB — хэтэрнэ.
 	literal := func(size int) []byte {
 		data, f := endHeavy("alpha8", 200, size)
 		return objStmPDF(data, f, 200, 0)
@@ -144,8 +145,12 @@ func TestObjStmWorkBoundary(t *testing.T) {
 		t.Fatalf("задлалтын хилээс дээш: %v", err)
 	}
 	literalDoc := literal(2_600_000)
-	blankData, blankFirst := endHeavy("blank", 200, maxObjStmBytes-64<<10)
-	blankDoc := objStmPDF(blankData, blankFirst, 200, 2100<<10)
+	blankData, blankFirst := endHeavy("blank", 96, maxObjStmBytes-64<<10)
+	blankDoc := objStmPDF(blankData, blankFirst, 96, 2100<<10)
+	overData, overFirst2 := endHeavy("blank", 97, maxObjStmBytes-64<<10)
+	if err := CheckStructure(objStmPDF(overData, overFirst2, 97, 2100<<10)); !errors.Is(err, ErrStructure) {
+		t.Fatalf("дамжлагын хилээс дээш: %v", err)
+	}
 	for name, d := range map[string][]byte{"literal": literalDoc, "blank": blankDoc} {
 		if err := CheckStructure(d); err != nil {
 			t.Fatalf("задлалтын хил дээр (%s): %v", name, err)
@@ -153,7 +158,7 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	}
 	// /Extends гинж (64 × 512, бүх xref эхний stream рүү; Σ хос² = 2^24 хилд багтана) — уншигчид минут болох ажил: xref-ийн
 	// заасан ObjStm /Extends-тэй тул CheckStructure хурдан татгалзана.
-	chain := extendsChainPDF(64, 512)
+	chain := extendsMembersPDF(64, 512)
 	start := time.Now()
 	_, err := Extract(chain)
 	if d := time.Since(start); !errors.Is(err, ErrStructure) || d > 5*time.Second {
@@ -166,7 +171,7 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		doc  []byte
-	}{{fmt.Sprintf("header-heavy n=%d", n), headerDoc}, {"literal 200 × 2.6 MB", literalDoc}, {"blank 200 × 32 MiB", blankDoc}} {
+	}{{fmt.Sprintf("header-heavy n=%d", n), headerDoc}, {"literal 200 × 2.6 MB", literalDoc}, {"blank 96 × 32 MiB", blankDoc}} {
 		start := time.Now()
 		_, err := Extract(c.doc)
 		d := time.Since(start)
@@ -175,13 +180,13 @@ func TestObjStmWorkBoundary(t *testing.T) {
 			t.Errorf("%s: %v (%v)", c.name, err, d)
 		}
 	}
-	t.Logf("/Extends 8 × 512 (хүлээн авсан бол) уншигчийн ажил: %v", readerWork(extendsChainPDF(8, 512)))
+	t.Logf("/Extends 8 × 512 (хүлээн авсан бол) уншигчийн ажил: %v", readerWork(extendsMembersPDF(8, 512)))
 }
 
-// extendsChainPDF — chain ObjStm (FlateDecode), stream k нь k+1-ийг /Extends-ээр заана; stream k-д объект
+// extendsMembersPDF — chain ObjStm (FlateDecode), stream k нь k+1-ийг /Extends-ээр заана; stream k-д объект
 // 2+k·members … (members ширхэг), харин xref-ийн бүх type-2 мөр ЭХНИЙ stream рүү заана (уншигч дугаараар хайж, олоогүй
 // бол /Extends-ийг дагана — хайлт бүрд гинжийн k+1 stream-ийг задалж токенчилно).
-func extendsChainPDF(chain, members int) []byte {
+func extendsMembersPDF(chain, members int) []byte {
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.7\n")
 	o1 := b.Len()

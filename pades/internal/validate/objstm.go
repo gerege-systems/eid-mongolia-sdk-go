@@ -70,11 +70,13 @@ func checkObjStmGraph(doc []byte) (err error) {
 		if bad {
 			return ErrStructure
 		}
-		// /Extends: xref-ийн заасан гишүүнийг толгойгоос олоогүй бол уншигч гинжийн дараагийн stream-ийг задалж хайна —
-		// хайлт бүр бүх гинжийг уншина (64 × 1024 гишүүн, бүх xref эхний stream рүү → ~2·10^9 уншилт), chargeObjStm үүнийг
-		// тооцдоггүй. Хууль ёсны бичигчид /Extends ашигладаггүй (validate-ийн revision задлагч ч дэмждэггүй) тул xref-ийн
-		// заасан ObjStm-д /Extends байвал fail-closed (corpus v16; өмнө нь ≤ 64 урт гинж зөвшөөрөгддөг байв).
-		if hdr.MapIndex(reflect.ValueOf("Extends").Convert(hdr.Type().Key())).IsValid() {
+		// /Extends: xref-ийн заасан гишүүнийг толгойгоос олоогүй бол уншигч гинжийн дараагийн ObjStm-ийг задалж хайна —
+		// хайлт бүр бүх гинжийг уншина (64 × 512 гишүүн, бүх xref эхний stream рүү — минут), chargeObjStm үүнийг тооцдоггүй.
+		// Хууль ёсны бичигчид /Extends ашигладаггүй (validate-ийн revision задлагч ч дэмждэггүй) тул xref-ийн заасан
+		// /Type /ObjStm stream /Extends-тэй бол fail-closed (corpus v16; өмнө нь ≤ 64 урт гинж). /Type /ObjStm биш агуулагчийн
+		// гишүүнийг уншигч олохгүй (panic → PDF_INVALID) тул түүнд энэ дүрэм хамаарахгүй. Толгойн лавлагааг (дээр) шалгасны
+		// дараа л /Type-ийг уншина.
+		if hdr.MapIndex(reflect.ValueOf("Extends").Convert(hdr.Type().Key())).IsValid() && v.Key("Type").Name() == "ObjStm" {
 			return ErrStructure
 		}
 	}

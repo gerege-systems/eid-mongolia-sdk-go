@@ -28,16 +28,18 @@ import (
 // MaxStm — decoded object-stream bytes: each member lookup is charged its container's whole decoded length, header
 // pairs included (the library inflates and re-reads the header up to the member, with no index or cache of its own —
 // a pass over every member is O(decoded bytes × members per stream), and nothing exported lets a caller serve members
-// from a decoded copy). One pass over every member is what validate.CheckStructure bounds (Σ header pairs × decoded
-// length ≤ 2^30); Prepare adds page walks (pages × decoded length). MaxStm = 1.5 GiB keeps every document
-// CheckStructure accepts within one operation's budget for a pass plus walks over a minority of pages.
+// from a decoded copy). One pass over every member is what validate.CheckStructure bounds (Σ header pairs ×
+// max(decoded, compressed length) ≤ 3 GiB since validate corpus v16, was 2^30); Prepare adds page walks (pages × decoded
+// length). MaxStm = 4.5 GiB (1.5 × the pass cap, as before) keeps every document CheckStructure accepts within one
+// operation's budget for a pass plus walks over a minority of pages. CheckStructure's other two bounds (Σ pairs² ≤ 2^25,
+// calibrated decode work ≤ 2^33) cap the real time of that pass (≤ ~5 s on the CI runner); MaxStm is the backstop.
 //
 // Measured on the CI runner (TestWorkMeasureContract / TestUpperEnd*Contract, run 46555320780): 1-byte tokens to
 // MaxPlain 6.8 s, a 32 MiB-decoded member looked up to MaxStm 14.7 s; documents at the upper end of CheckStructure
 // (200 members/stream × 36 000 objects, 100 × 72 000) through a full Prepare: 4.9 s / 6.6 s at 55–56 % of MaxStm.
 const (
 	MaxPlain = 64 << 20
-	MaxStm   = 3 << 29
+	MaxStm   = 9 << 29
 )
 
 // Budget — the work one SDK operation may do; shared by all its readers. Plain and Stm are what was charged.

@@ -1042,8 +1042,8 @@ for _, s := range rep.Signatures {
   xref stream row width `/W` 0…8 bytes each and > 0 in total, `/Index` start + count ≤ 2^21 and ≤ 2^21 rows over all xref
   streams, xref/object streams with a single filter, decompressed xref + object streams ≤ 32 MiB together, object-stream
   member lookups — since corpus v16: Σ pairs² ≤ 2^25 and Σ (decoded bytes to reach each member + 32 × compressed bytes)
-  ≤ 2^33 (a single object stream ≤ 5 792 members; a 1 500-page tagged document chunked by 200 fits), no `/Extends` on
-  object streams referenced by the xref → otherwise `PDF_INVALID`. Per signature: ≤ 32
+  ≤ 2^33 and Σ pairs × max(decoded, compressed length) ≤ 3 GiB (a single object stream ≤ 5 792 members; a 1 500-page
+  tagged document chunked by 200 fits), no `/Extends` on object streams referenced by the xref → otherwise `PDF_INVALID`. Per signature: ≤ 32
   certificates in the CMS (and in the timestamp token), RSA modulus ≤ 8192 bits, exponent ≤ 2^32−1, certificate/TSTInfo
   serial ≤ 160 bits → otherwise `malformed_signature` (the timestamp → `timestamp_invalid`). DSS: ≤ 64 items per array,
   ≤ 1 MiB each, ≤ 8 MiB decoded in total, a stream referenced twice in one array is read once; each OCSP/CRL is parsed and

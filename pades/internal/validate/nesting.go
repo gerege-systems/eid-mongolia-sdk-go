@@ -73,7 +73,7 @@ const (
 	//     шахагдахгүй өгөгдөл (stored block) 200 × 8 MiB 0.5 с, харин literal давамгай (~2.3:1, 8 үсэгт цагаан толгой)
 	//     200 × 8 MiB 9.0 с. Тиймээс шахсан байтыг жинтэй тооцно: posSum + 32 × ⌊posSum/n⌋ × c (32 ≈ literal-ийн нэг шахсан
 	//     байтын задлалт / нэг задалсан байтын хуулбар). maxObjStmWork = 2^33 → хил дээрх хамгийн хүнд хэлбэр: literal
-	//     200 × 2.6 MB ~4 с, зай 200 × 32 MiB ~3.5 с.
+	//     200 × 2.6 MB ~4 с, зай 200 × 32 MiB ~3.5 с (одоо maxObjStmPass-аар 96 × 32 MiB хүртэл).
 	// 1 500 хуудас, 150k tag элементтэй (ObjStm бүр 200 гишүүн, 3.3 MB) бодит баримт: хос² 3.06·10^7, ажил 7.8·10^9 —
 	// хоёуланд багтана (ValidatePDF бүтнээрээ ~10 с: хууль ёсны хамгийн том баримт өөрөө дайсагнасан хил дээрхээс удаан).
 	// Ганц ObjStm-ийн хамгийн их гишүүн 5 792 (v14/v15-д ~9 070 — хүсэлт бүрийн хугацааг хязгаарлахын тулд санаатай
@@ -81,6 +81,10 @@ const (
 	maxObjStmWork          = 1 << 33
 	maxObjStmPairReads     = 1 << 25
 	objStmCompressedWeight = 32
+	// maxObjStmPass — Σ хос × max(n, c): pdfwork-ийн нэг дамжлагын тооцоо (гишүүн бүрийн хайлтад агуулагчийн бүх задалсан
+	// эсвэл шахсан урт). CheckStructure-ийн зөвшөөрсөн баримт бүр Prepare-ийн нэг ажлын төсөвт (pdfwork.MaxStm = 1.5 ×
+	// maxObjStmPass — дамжлага + хуудасны алхалт) багтана. Бодит 1 500 хуудасны баримт: 2.78·10^9 (v15-ийн 2^30-ийн оронд 3 GiB).
+	maxObjStmPass = 3 << 30
 )
 
 // ErrStructure — PDF-ийн бүтэц хэт гүн давхарласан эсвэл хэт төвөгтэй (CheckStructure).
@@ -96,7 +100,7 @@ type nestScan struct {
 	// хэсэг бүр файлд байгаа тул энэ тоо гинжийн уртаас бага биш). xrefEntries — бүх xref stream-ийн мөрийн нийлбэр
 	// (/Index-ийн тоонууд, /Index байхгүй бол /Size) ≤ maxXrefSize. objStmWork, objStmPairReads — maxObjStmWork,
 	// maxObjStmPairReads-ийг үз.
-	sections, xrefEntries, objStmWork, objStmPairReads int64
+	sections, xrefEntries, objStmWork, objStmPairReads, objStmPass int64
 }
 
 type nestTok int
@@ -478,6 +482,10 @@ func (s *nestScan) chargeObjStm(pairs, n, posSum, c int64) error {
 		return ErrStructure
 	}
 	s.objStmPairReads += pairs * pairs
+	if m := max(n, c); pairs > 0 && m > 0 && pairs > (maxObjStmPass-s.objStmPass)/m {
+		return ErrStructure
+	}
+	s.objStmPass += pairs * max(n, c)
 	var w int64
 	if n > 0 {
 		w = posSum + objStmCompressedWeight*(posSum/n)*c // pairs ≤ 2^13 (дээрх), posSum ≤ pairs × n, c ≤ len(doc): халихгүй

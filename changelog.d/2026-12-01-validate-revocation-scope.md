@@ -20,10 +20,12 @@ must do" line each; all 80 earlier reports and inputs are unchanged.
   untrusted (`timestamp_invalid`); undetermined → `revocation_unavailable`.
 - **Object-stream work** (`nesting.go`, `objstm.go`): the single «header pairs × length ≤ 1 GiB» rejected legitimate
   tagged documents chunked by 200 (iText) above ~70k objects, while its cost model missed literal-heavy data and
-  `/Extends` chains. Now Σ pairs² ≤ 2^25 and Σ (decoded bytes to reach each member + 32 × compressed bytes) ≤ 2^33,
-  calibrated on GitHub's ubuntu runner: worst shapes at the bounds 3.5–5.2 s, the realistic 1 500-page tagged document
-  (150k elements) validates in ~10 s. Object streams with `/Extends` → `PDF_INVALID`. A single object stream may hold at
-  most 5 792 members (was ~9 070).
+  `/Extends` chains. Now Σ pairs² ≤ 2^25, Σ (decoded bytes to reach each member + 32 × compressed bytes) ≤ 2^33 and
+  Σ pairs × max(decoded, compressed length) ≤ 3 GiB, calibrated on GitHub's ubuntu runner: worst shapes at the bounds
+  3.5–5.2 s, the realistic 1 500-page tagged document (150k elements) validates in ~10 s. `/Type /ObjStm` streams with
+  `/Extends` → `PDF_INVALID`. A single object stream may hold at most 5 792 members (was ~9 070). The per-operation
+  work budget `pdfwork.MaxStm` follows the pass bound: 1.5 GiB → 4.5 GiB (1.5 × 3 GiB), so everything CheckStructure
+  accepts still fits one Prepare.
 - Checked (CI only, no local runs): `go vet`, `go test -race ./...` — `TestCRLScopeOf`, `TestCRLRevokedIn`,
   `TestOCSPResponderOK`, `TestValidatePDFTSARevocation`, `TestValidatePDFTSAKeptSignerRevocation`,
   `TestCertStatusAddRevocation`, `TestValidatePDFOnlineTSARevocation`, `TestObjStmWorkBoundary` (time assertions without

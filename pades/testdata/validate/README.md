@@ -133,7 +133,7 @@
   | `dss-tsa-no-revocation` | TSA OCSP and 04 CRLs removed | TSA status undetermined → `revocation_unavailable` (timestamp still trusted) → `indeterminate` |
   | `dss-tsa-crl-only` | TSA OCSP removed, clean 04 CRL kept | TSA `good` via CRL → `valid` |
   | `objstm-chunked-large` | tagged PDF (620 pages, 62 000 `/StructElem` P elements, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | v14/v15 work Σ pairs × length > 1 GiB (was `PDF_INVALID`); both v16 bounds hold → parsed, signature report |
-  | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 300 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | inflate work > 2^33 → `PDF_INVALID` |
+  | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 300 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | Σ pairs × max(n, c) > 3 GiB and decode work > 2^33 → `PDF_INVALID` |
   | `objstm-pair-reads-over-bound` | `objstm-many-members` shape with 5 793 members | Σ pairs² = 5793² > 2^25 → `PDF_INVALID` (5 792 is accepted) |
 
   Rules (Go `validate.CRLScopeOf`, `CRLRevokedIn`, `OCSPResponderOK`, `BenignTSARevocation`, `Validator.tsaRevocation`;
@@ -174,10 +174,11 @@
     `/Length`)); posSum = Σ over the pairs of min(First + offset, n) for offsets ≥ 0 (bytes the reader decodes to reach
     each member); c = compressed length = min(direct `/Length`, rest of file) for FlateDecode, 0 for uncompressed. Reject
     when Σ pairs² > 2^25 (header tokenisation) **or** Σ (posSum + 32 × ⌊posSum / n⌋ × c) > 2^33 (decoding; the weight
-    makes literal-heavy data, which decodes ~15× slower per byte than long matches, cost what it costs). Measured on the
-    Go reader on GitHub's ubuntu runner (2026-12-01, no race): see the numbers in `nesting.go`. A document whose object
-    streams are referenced by the xref and carry `/Extends` → `PDF_INVALID` (the reader re-scans the whole chain on every
-    lookup).
+    makes literal-heavy data, which decodes ~15× slower per byte than long matches, cost what it costs) **or**
+    Σ pairs × max(n, c) > 3 GiB (one pass in the Go SDK's per-operation work budget, `pdfwork.MaxStm` = 1.5 × this).
+    Measured on the Go reader on GitHub's ubuntu runner (2026-12-01, no race): see the numbers in `nesting.go`. An
+    xref-referenced `/Type /ObjStm` stream carrying `/Extends` → `PDF_INVALID` (the reader re-scans the whole chain on
+    every lookup).
 - CA-д `session_id`, `doc_id`, `on_behalf_of_*`, `stamp_lookup` (бүртгэлээс), `key_medium` (бүртгэлээс) нэмэгдэж болно;
   харьцуулахдаа эдгээрийг хасна. `certificate_level` нь SDK-д (CA-д нэмэх санал).
 

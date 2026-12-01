@@ -1037,7 +1037,7 @@ for _, s := range rep.Signatures {
   进程/容器（带 CPU/内存限制）中解析。
 - **加固限制（validate 语料 v14）。** 解析之前：xref 段 ≤ 128（trailer + xref stream），xref stream 的 `/W` 每项 0…8 字节且总和大于 0，
   `/Index` 的 start + count ≤ 2^21，所有 xref stream 的行数合计 ≤ 2^21，xref/object stream 仅允许单个过滤器，解压后的
-  xref + object stream 合计 ≤ 32 MiB，object stream 成员查找工作量（头部对数 × 解压长度之和）自语料 v16 起改为：Σ 对数² ≤ 2^25 且 Σ（到达每个成员需解码的字节 + 32 × 压缩字节）≤ 2^33（单个 object stream ≤ 5 792 个成员；按 200 分块的 1 500 页 tagged 文档可通过），xref 引用的 object stream 不得带 `/Extends` → 否则 `PDF_INVALID`。
+  xref + object stream 合计 ≤ 32 MiB，object stream 成员查找工作量（头部对数 × 解压长度之和）自语料 v16 起改为：Σ 对数² ≤ 2^25 且 Σ（到达每个成员需解码的字节 + 32 × 压缩字节）≤ 2^33、Σ 对数 × max(解压长度, 压缩长度) ≤ 3 GiB（单个 object stream ≤ 5 792 个成员；按 200 分块的 1 500 页 tagged 文档可通过），xref 引用的 object stream 不得带 `/Extends` → 否则 `PDF_INVALID`。
   每个签名：CMS（以及时间戳令牌）中 ≤ 32 个证书，RSA 模数 ≤ 8192 位，指数 ≤ 2^32−1，证书/TSTInfo 序列号 ≤ 160 位 → 否则
   `malformed_signature`（时间戳 → `timestamp_invalid`）。DSS：每个数组 ≤ 64 项，每项 ≤ 1 MiB，解码合计 ≤ 8 MiB，同一数组中
   重复引用的 stream 只读一次；每个 OCSP/CRL 在一次验证中只解析和验证一次。SignerInfo 的 SHA-1/MD5 签名算法（如
