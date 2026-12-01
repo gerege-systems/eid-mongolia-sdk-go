@@ -34,7 +34,7 @@ func guardDSSBase(hdr string) []byte {
 	return b.Bytes()
 }
 
-// TestAppendDSSGuardedOldStream — хуучин DSS-ийн stream-ийн /DecodeParms шууд бус бол (pdfwork.StreamGuard) AppendDSS
+// TestAppendDSSGuardedOldStream — хуучин DSS-ийн stream-ийн /DecodeParms лавлагаа агуулсан бол (pdfwork.StreamGuard) AppendDSS
 // түүнийг уншихгүй: хуучин заалт хэвээр, ижил агуулга шинэ stream болж давхар бичигдэнэ (алдаагүй). Аюулгүй толгойтой
 // (шууд /Length) хуучин stream-тэй ижил агуулгыг дахин бичихгүй.
 func TestAppendDSSGuardedOldStream(t *testing.T) {
@@ -43,7 +43,7 @@ func TestAppendDSSGuardedOldStream(t *testing.T) {
 		hdr   string
 		certs int
 	}{
-		{"guarded (/DecodeParms 8 0 R)", "/Length 5 /DecodeParms 8 0 R", 2},
+		{"guarded (/DecodeParms [8 0 R])", "/Length 5 /DecodeParms [8 0 R]", 2},
 		{"safe (direct /Length)", "/Length 5", 1},
 	} {
 		out, err := AppendDSS(guardDSSBase(c.hdr), DSS{Certs: [][]byte{[]byte("hello")}})
@@ -55,9 +55,10 @@ func TestAppendDSSGuardedOldStream(t *testing.T) {
 			t.Fatal(err)
 		}
 		certs := r.Trailer().Key("Root").Key("DSS").Key("Certs")
-		if certs.Len() != c.certs || certs.Index(0).GetPtr().GetID() != 100 {
+		first := certs.Index(0).GetPtr()
+		if certs.Len() != c.certs || first.GetID() != 100 {
 			t.Errorf("%s: /Certs has %d entries (first %d), want %d with the old 100 0 R first", c.name, certs.Len(),
-				certs.Index(0).GetPtr().GetID(), c.certs)
+				first.GetID(), c.certs)
 		}
 	}
 }

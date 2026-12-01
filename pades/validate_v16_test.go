@@ -71,7 +71,7 @@ func v16Cases() []vCase {
 		in("dss-tsa-no-revocation"),                                            // TSA-ийн нотолгоо алга → revocation_unavailable
 		in("dss-tsa-crl-only"),                                                 // TSA-д зөвхөн цэвэр 04 CRL → valid
 		in("dss-tsa-merge-ocsp-unspecified-crl-cessation"),                     // TSA: OCSP revoked T+3с шалтгаангүй + CRL T+3с cessation → timestamp_invalid
-		in("dss-ocsp-stream-indirect-decodeparms"),                             // иргэний цорын ганц (good) OCSP stream-ийн толгойд /DecodeParms <Catalog> 0 R → уншихгүй → revocation_unavailable
+		in("dss-ocsp-stream-indirect-decodeparms"),                             // иргэний цорын ганц (good) OCSP stream-ийн толгойд /DecodeParms [<Catalog> 0 R] → уншихгүй → revocation_unavailable
 		in("dss-tsa-merge-ocsp-cessation-crl-unspecified"),                     // урвуу: OCSP cessation + CRL шалтгаангүй → timestamp_invalid
 		{Name: "online-ocsp-unknown", Input: "golden/output/quartz-pdf13.pdf"}, // онлайн OCSP unknown → CRL (404) → DSS → valid
 		in("objstm-chunked-large"),                                             // 550 хуудас, 55k tag объект, ObjStm бүр 200 гишүүн (нэг дамжлагын хилийн ~95%), B-B → задарна
@@ -617,8 +617,9 @@ func TestValidatePDFOnlineOCSPUnknownFallsBack(t *testing.T) {
 }
 
 // vIndirectDecodeParms — doc-ийн сүүлийн (сонгодог xref-тэй) revision-д der-ийн stream-ийн толгойд
-// `/DecodeParms <Root> 0 R` нэмнэ (уншигч энгийн толийг /Predictor-гүй гэж уншина — Go-гүй порт stream-ийг уншина, Go
-// pdfwork.StreamGuard-аар алгасна); revision-ий xref offset ба startxref-ийг шинэчилнэ.
+// `/DecodeParms [<Root> 0 R]` нэмнэ (/Filter-гүй тул уншигч массивыг огт задлахгүй — Go-гүй порт stream-ийг уншина, Go
+// pdfwork.StreamGuard-аар алгасна; CheckStructure зөвхөн шууд /DecodeParms лавлагааг татгалздаг); revision-ий xref
+// offset ба startxref-ийг шинэчилнэ.
 func vIndirectDecodeParms(t *testing.T, doc, der []byte) []byte {
 	t.Helper()
 	old := append([]byte(fmt.Sprintf("<< /Length %d >>\nstream\n", len(der))), der...)
@@ -632,8 +633,8 @@ func vIndirectDecodeParms(t *testing.T, doc, der []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := r.Trailer().Key("Root").GetPtr().GetID()
-	header := []byte(fmt.Sprintf("<< /Length %d /DecodeParms %d 0 R >>\nstream\n", len(der), root))
+	rp := r.Trailer().Key("Root").GetPtr()
+	header := []byte(fmt.Sprintf("<< /Length %d /DecodeParms [%d 0 R] >>\nstream\n", len(der), rp.GetID()))
 	delta := len(header) - (len(old) - len(der))
 	var b bytes.Buffer
 	b.Write(doc[:at])

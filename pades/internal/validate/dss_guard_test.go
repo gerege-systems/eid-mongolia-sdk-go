@@ -3,6 +3,7 @@ package validate
 import (
 	"bytes"
 	"compress/zlib"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -86,7 +87,12 @@ func deflated(b []byte) []byte {
 func guardHostile(t *testing.T, hdr string, extra map[int]string, size int) []byte {
 	t.Helper()
 	data, first := endHeavy("alpha8", 1, size)
-	doc := dssPDF(64, hdr, []byte("hello"), data, first, extra)
+	copy(data[len(data)-2:], "12") // гишүүн = 12: /Predictor 12 (PNG Up) — уншигч panic хийлгүй /Columns-ийг ч хайна
+	flat := deflated([]byte("hello"))
+	if strings.Contains(hdr, "%d") {
+		hdr = fmt.Sprintf(hdr, len(flat))
+	}
+	doc := dssPDF(64, hdr, flat, data, first, extra)
 	if err := CheckStructure(doc); err != nil {
 		t.Fatalf("CheckStructure: %v", err)
 	}
@@ -100,20 +106,19 @@ func guardHostile(t *testing.T, hdr string, extra map[int]string, size int) []by
 // дуусч, гарын үсэг задарна. Хууль ёсны DSS stream (шууд /Length, object stream-д БИШ шууд бус /Length, шууд
 // /Filter /FlateDecode) өмнөх шигээ уншигдана.
 func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
+	// CheckStructure-ийн давж буй хэлбэрүүд (pdfwork.StreamGuard алгасна). Уншигч /Filter-ийн массивын элемент,
+	// /DecodeParms-ийн массивын элемент, параметрийн толины /Predictor /Columns-ийг кэшгүй resolve хийдэг.
 	for _, c := range []struct {
 		name  string
 		hdr   string
 		extra map[int]string
 	}{
 		{"/Length → member", "/Length 2 0 R", nil},
-		{"/Filter → member", "/Length 5 /Filter 2 0 R", nil},
-		{"/DecodeParms → member", "/Length 5 /DecodeParms 2 0 R", nil},
-		{"/Filter → plain array → member", "/Length 5 /Filter 9 0 R", map[int]string{9: "[2 0 R]"}},
-		{"/DecodeParms → plain dict → member", "/Length 5 /Filter /FlateDecode /DecodeParms 8 0 R",
+		{"direct /DecodeParms dict, /Predictor → member", "/Length %d /Filter /FlateDecode /DecodeParms << /Predictor 2 0 R /Columns 2 0 R >>", nil},
+		{"/DecodeParms array → plain dict → member (two hops)", "/Length %d /Filter [/FlateDecode] /DecodeParms [8 0 R]",
 			map[int]string{8: "<< /Predictor 2 0 R /Columns 2 0 R >>"}},
-		{"/DecodeParms → plain array → plain dict → member (two hops)", "/Length 5 /Filter [/FlateDecode] /DecodeParms 10 0 R",
-			map[int]string{10: "[11 0 R]", 11: "<< /Predictor 2 0 R >>"}},
-		{"direct /DecodeParms dict with a member value", "/Length 5 /Filter /FlateDecode /DecodeParms << /Columns 2 0 R >>", nil},
+		{"/DecodeParms array → plain array → plain dict (three hops)", "/Length %d /Filter [/FlateDecode] /DecodeParms [[8 0 R]]",
+			map[int]string{8: "<< /Predictor 2 0 R >>"}},
 	} {
 		// 4 MiB гишүүн: кэшгүй 192+ хайлт ≥ 768 MiB > MaxStm/4 — ажлын тоолуур хамгаалалтыг ялгана.
 		hostile := guardHostile(t, c.hdr, c.extra, 4<<20)
@@ -135,13 +140,33 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 			t.Errorf("%s: Extract %v > 10 s", c.name, d)
 		}
 	}
+	// Шууд бус /Filter, /DecodeParms ба /Filter массивын лавлагаа — CheckStructure аль хэдийн татгалздаг (PDF_INVALID).
+	for _, c := range []struct {
+		name  string
+		hdr   string
+		extra map[int]string
+	}{
+		{"/Filter → member", "/Length %d /Filter 2 0 R", nil},
+		{"/Filter → plain array → member", "/Length %d /Filter 9 0 R", map[int]string{9: "[2 0 R]"}},
+		{"/Filter [ref]", "/Length %d /Filter [9 0 R]", map[int]string{9: "/FlateDecode"}},
+		{"/DecodeParms → member", "/Length %d /DecodeParms 2 0 R", nil},
+		{"/DecodeParms → plain dict → member", "/Length %d /Filter /FlateDecode /DecodeParms 8 0 R", map[int]string{8: "<< /Predictor 2 0 R >>"}},
+	} {
+		data, first := endHeavy("alpha8", 1, 1<<20)
+		flat := deflated([]byte("hello"))
+		doc := dssPDF(64, fmt.Sprintf(c.hdr, len(flat)), flat, data, first, c.extra)
+		start := time.Now()
+		if _, err := Extract(doc); !errors.Is(err, ErrStructure) || time.Since(start) > 10*time.Second {
+			t.Errorf("%s: %v (%v), want ErrStructure from CheckStructure", c.name, err, time.Since(start))
+		}
+	}
 	if !raceEnabled {
 		// Засварын өмнөх зардал (/DecodeParms → энгийн толь → гишүүн): ижил stream-уудыг Value.Reader-аар (кэшгүй) уншина.
-		hostile := guardHostile(t, "/Length 5 /DecodeParms 8 0 R", map[int]string{8: "<< /Predictor 2 0 R >>"}, 22<<20)
+		hostile := guardHostile(t, "/Length %d /Filter [/FlateDecode] /DecodeParms [8 0 R]", map[int]string{8: "<< /Predictor 2 0 R /Columns 2 0 R >>"}, 22<<20)
 		b := pdfwork.NewBudget()
 		gstart := time.Now()
 		_, gerr := extractWithBudget(hostile, profileOwnSigner, b)
-		t.Logf("22 MiB, /DecodeParms via a plain dict: guarded Extract %v, stm %.1f%% of MaxStm, err %v", time.Since(gstart),
+		t.Logf("22 MiB, /DecodeParms array → plain dict: guarded Extract %v, stm %.1f%% of MaxStm, err %v", time.Since(gstart),
 			100*float64(b.Stm)/float64(b.StmMax), gerr)
 		start, n := time.Now(), 0
 		func() {
@@ -159,7 +184,7 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 				}
 			}
 		}()
-		t.Logf("unguarded (before the fix, /DecodeParms via a plain dict): %d stream reads in %v", n, time.Since(start))
+		t.Logf("unguarded (before the fix, /DecodeParms array → plain dict): %d stream reads in %v", n, time.Since(start))
 	}
 
 	// Хууль ёсны: шууд /Length, object stream-д БИШ шууд бус /Length, шууд /Filter /FlateDecode (+ шууд DecodeParms-гүй).

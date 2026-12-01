@@ -44,7 +44,7 @@ func TestReadStampStreamGuard(t *testing.T) {
 		name, hdr, want string
 	}{
 		{"direct /Length", "/Length %d", id},
-		{"indirect /DecodeParms", "/Length %d /DecodeParms 8 0 R", ""},
+		{"/DecodeParms holding a reference", "/Length %d /DecodeParms [8 0 R]", ""},
 		{"/Filter (unchanged rule)", "/Length %d /Filter /FlateDecode", ""},
 	} {
 		doc := stampGuardPDF(c.hdr, marker)
