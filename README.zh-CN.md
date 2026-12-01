@@ -1021,10 +1021,14 @@ for _, s := range rep.Signatures {
   由颁发者签名的“revoked”证据（OCSP 或 CRL，在线或 DSS）始终压过“good”。
 - CRL 范围、OCSP responder、TSA（validate 语料 v16）：CRL 必须覆盖该证书（RFC 5280 §6.3.3）——颁发者具有
   `cRLSign`；Issuing Distribution Point 的 `onlyContainsUserCerts`/`onlyContainsCACerts` 与证书类型相符，distributionPoint
-  名称与证书的 CDP 相符；indirect CRL、未知的 critical 扩展（CRL 或条目）→ 不予采信；delta CRL 与 `onlySomeReasons` →
-  仅作为“revoked”证据，绝不作为“good”。OCSP 响应由颁发者本身或其 delegated responder 签名：由该 CA 签发，具有
-  `id-kp-OCSPSigning`、`id-pkix-ocsp-nocheck`，且在响应的 producedAt 时有效。时间戳的 TSA 证书按相同来源（在线 → DSS）检查：
-  已吊销（任何时间）→ 不信任该时间戳（`timestamp_invalid`）；无法确定 → `revocation_unavailable`。
+  名称与证书的 CDP 相符；indirect CRL、未知的 critical 扩展（CRL 或条目）→ 不予采信；delta CRL、`onlySomeReasons`
+  以及证书 CDP 中受 `reasons` 限制的分发点 → 仅作为“revoked”证据，绝不作为“good”；xref 引用的 object stream 带
+  `/Extends` → `PDF_INVALID`。OCSP 响应由颁发者本身或其 delegated responder 签名：由该 CA 签发，具有 `id-kp-OCSPSigning`、
+  `id-pkix-ocsp-nocheck`（比 RFC 6960 更严格：不使用无 nocheck 的 responder——eID 的 responder 带有该扩展；无其他证据时
+  结果为 `revocation_unavailable`，而非错误），且在响应的 producedAt 时有效。时间戳的 TSA 证书按相同来源（在线 → DSS，于
+  genTime）检查：在 genTime **之后**以 `affiliationChanged`/`superseded`/`cessationOfOperation` 吊销 → 时间戳仍受信任（RFC 3161
+  §4——已退役的 TSA）；在 genTime 时/之前吊销，或原因为 `keyCompromise`/`cACompromise`/unspecified/无原因 → 不信任该时间戳
+  （`timestamp_invalid`）；无法确定 → `revocation_unavailable`。
 - **不受信任的 PDF。** `Prepare`/`ValidatePDF`/`Verify`/`Complete` 在解析之前会检查数组/字典的嵌套
  （`> 256` → 在 `Prepare`/`ValidatePDF`/`Verify` 中为 `PDF_INVALID`，在 `Complete` 中为 `STATE_INVALID`；两者均可用
   `errors.Is(err, pades.ErrPDFStructure)` 判断）（v0.7.2；此前，一份约 2 MB 的 `[[[…` 文档

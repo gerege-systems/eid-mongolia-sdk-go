@@ -122,41 +122,6 @@ func readerWork(doc []byte) (d time.Duration) {
 	return
 }
 
-// TestObjStmWorkCalibrate — TEMPORARY: CI-д уншигчийн хугацааг хэмжиж хилийг тогтооно (-race-гүй).
-func TestObjStmWorkCalibrate(t *testing.T) {
-	if raceEnabled {
-		t.Skip("-race")
-	}
-	for _, c := range []struct {
-		kind        string
-		pairs, size int
-		pad         int
-	}{
-		{"blank", 200, 24 << 20, 2100 << 10},
-		{"alpha8", 200, 8 << 20, 0},
-		{"alpha8", 100, 16 << 20, 0},
-		{"random", 200, 8 << 20, 0},
-		{"random", 50, 8 << 20, 0},
-	} {
-		data, first := endHeavy(c.kind, c.pairs, c.size)
-		doc := objStmPDF(data, first, c.pairs, c.pad)
-		posSum := int64(0)
-		for i := range c.pairs {
-			posSum += int64(first + c.size - 32*c.pairs - 2*c.pairs + 2*i)
-		}
-		comp := len(doc)
-		d := readerWork(doc)
-		t.Logf("CAL %s pairs=%d n=%d doc=%d posSum=%d L*c=%d time=%v", c.kind, c.pairs, len(data), comp, posSum,
-			(posSum/int64(len(data)))*int64(comp), d)
-	}
-	for _, n := range []int{2048, 4096, 5792, 8192} {
-		data, first, _ := headerHeavy(n)
-		t.Logf("CAL header-heavy n=%d pairs²=%d time=%v", n, n*n, readerWork(objStmPDF(data, first, n, 0)))
-	}
-	// /Extends гинж: 8 stream × 512 гишүүн (64 × 512-ийн бодит ажил минут болно).
-	t.Logf("CAL extends-chain 8x512 reader work %v", readerWork(extendsChainPDF(8, 512)))
-}
-
 func TestObjStmWorkBoundary(t *testing.T) {
 	// Токенчлол (maxObjStmPairReads = 2^25): ганц ObjStm-д 5792 гишүүн — хил дээр (5792² ≤ 2^25); 5793 — татгалзана.
 	const n = 5792
@@ -165,9 +130,26 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	if err := CheckStructure(objStmPDF(over, overFirst, n+1, 0)); !errors.Is(err, ErrStructure) {
 		t.Fatalf("хос² хилээс дээш (n=%d): %v", n+1, err)
 	}
-	doc := objStmPDF(at, first, n, 0)
-	if err := CheckStructure(doc); err != nil {
+	headerDoc := objStmPDF(at, first, n, 0)
+	if err := CheckStructure(headerDoc); err != nil {
 		t.Fatalf("хос² хил дээр (n=%d): %v", n, err)
+	}
+	// Задлалт (maxObjStmWork = 2^33, шахсан байтын жин 32): literal давамгай өгөгдөл (~2.3:1) 200 гишүүн × 2.6 MB — хилд
+	// багтана (~0.9 × 2^33), × 3.2 MB — хэтэрнэ; урт match-тай (зай) 200 × 32 MiB — багтана.
+	literal := func(size int) []byte {
+		data, f := endHeavy("alpha8", 200, size)
+		return objStmPDF(data, f, 200, 0)
+	}
+	if err := CheckStructure(literal(3_200_000)); !errors.Is(err, ErrStructure) {
+		t.Fatalf("задлалтын хилээс дээш: %v", err)
+	}
+	literalDoc := literal(2_600_000)
+	blankData, blankFirst := endHeavy("blank", 200, maxObjStmBytes-64<<10)
+	blankDoc := objStmPDF(blankData, blankFirst, 200, 2100<<10)
+	for name, d := range map[string][]byte{"literal": literalDoc, "blank": blankDoc} {
+		if err := CheckStructure(d); err != nil {
+			t.Fatalf("задлалтын хил дээр (%s): %v", name, err)
+		}
 	}
 	// /Extends гинж (64 × 512, бүх xref эхний stream рүү; Σ хос² = 2^24 хилд багтана) — уншигчид минут болох ажил: xref-ийн
 	// заасан ObjStm /Extends-тэй тул CheckStructure хурдан татгалзана.
@@ -180,13 +162,20 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	if raceEnabled {
 		t.Skip("-race: уншигчийн бодит хугацааг хэмжихгүй (CheckStructure-ийн хил шалгагдсан)")
 	}
-	start = time.Now()
-	_, err = Extract(doc)
-	d := time.Since(start)
-	t.Logf("header-heavy n=%d: Extract %v (%v)", n, d, err)
-	if !errors.Is(err, ErrNoSignature) || d > 30*time.Second {
-		t.Errorf("header-heavy n=%d: %v (%v)", n, err, d)
+	// Хил дээрх хамгийн хүнд хэлбэрүүдийн бодит хугацаа (ubuntu runner, 2026-12-01: ~3.5 с, ~3 с, ~2.4 с).
+	for _, c := range []struct {
+		name string
+		doc  []byte
+	}{{fmt.Sprintf("header-heavy n=%d", n), headerDoc}, {"literal 200 × 2.6 MB", literalDoc}, {"blank 200 × 32 MiB", blankDoc}} {
+		start := time.Now()
+		_, err := Extract(c.doc)
+		d := time.Since(start)
+		t.Logf("%s: Extract %v (%v)", c.name, d, err)
+		if !errors.Is(err, ErrNoSignature) || d > 15*time.Second {
+			t.Errorf("%s: %v (%v)", c.name, err, d)
+		}
 	}
+	t.Logf("/Extends 8 × 512 (хүлээн авсан бол) уншигчийн ажил: %v", readerWork(extendsChainPDF(8, 512)))
 }
 
 // extendsChainPDF — chain ObjStm (FlateDecode), stream k нь k+1-ийг /Extends-ээр заана; stream k-д объект

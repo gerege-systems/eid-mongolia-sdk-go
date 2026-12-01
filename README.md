@@ -1024,10 +1024,14 @@ for _, s := range rep.Signatures {
 - CRL-ийн хүрээ, OCSP responder, TSA (validate корпус v16): CRL нь гэрчилгээг хамрах ёстой (RFC 5280 §6.3.3) — олгогч
   `cRLSign`-тэй; Issuing Distribution Point-ийн `onlyContainsUserCerts`/`onlyContainsCACerts` гэрчилгээний төрөлтэй,
   distributionPoint нэр гэрчилгээний CDP-тэй таарна; indirect CRL, үл мэдэх critical өргөтгөл (CRL эсвэл мөрийн) → тооцохгүй;
-  delta CRL ба `onlySomeReasons` → зөвхөн «revoked» нотолгоо, «good» биш. OCSP-г олгогч өөрөө эсвэл түүний delegated
-  responder зурна: олгогчийн гаргасан, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`-тэй, хариуны producedAt-д хүчинтэй.
-  Цагийн тэмдгийн TSA-ийн гэрчилгээг ижил эх сурвалжаар (онлайн → DSS) шалгана: цуцлагдсан (ямар ч цагт) → цагийн тэмдэгт
-  итгэхгүй (`timestamp_invalid`), тогтоогдоогүй → `revocation_unavailable`.
+  delta CRL, `onlySomeReasons` ба гэрчилгээний CDP-ийн `reasons`-аар хязгаарлагдсан DP → зөвхөн «revoked» нотолгоо, «good»
+  биш; xref-ийн заасан object stream `/Extends`-тэй бол `PDF_INVALID`. OCSP-г олгогч өөрөө эсвэл түүний delegated responder
+  зурна: олгогчийн гаргасан, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`-тэй (RFC 6960-аас хатуу: nocheck-гүй responder-ийн
+  хариуг ашиглахгүй — eID-ийн responder nocheck-тэй; бусад нотолгоо алга бол `revocation_unavailable`, алдаа биш), хариуны
+  producedAt-д хүчинтэй. Цагийн тэмдгийн TSA-ийн гэрчилгээг ижил эх сурвалжаар (онлайн → DSS, genTime-д) шалгана:
+  genTime-аас ХОЙШ `affiliationChanged`/`superseded`/`cessationOfOperation`-оор цуцлагдсан бол цагийн тэмдэг хүчинтэй хэвээр
+  (RFC 3161 §4 — ажлаас гарсан TSA); genTime-д/өмнө, эсвэл `keyCompromise`/`cACompromise`/unspecified/шалтгаангүй →
+  цагийн тэмдэгт итгэхгүй (`timestamp_invalid`); тогтоогдоогүй → `revocation_unavailable`.
 - **Итгэлгүй PDF.** `Prepare`/`ValidatePDF`/`Verify`/`Complete` задлахын өмнө массив/толийн давхарлалтыг
   (`> 256` → `Prepare`/`ValidatePDF`/`Verify`-д `PDF_INVALID`, `Complete`-д `STATE_INVALID`; аль алинд
   `errors.Is(err, pades.ErrPDFStructure)`) шалгадаг (v0.7.2; өмнө нь ~2 MB `[[[…` баримт

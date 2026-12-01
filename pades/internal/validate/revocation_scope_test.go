@@ -178,7 +178,6 @@ func TestCRLScopeOf(t *testing.T) {
 		return tIssue(t, a, &x509.Certificate{Subject: pkix.Name{CommonName: "leaf with raw CDP"}, KeyUsage: x509.KeyUsageDigitalSignature,
 			ExtraExtensions: []pkix.Extension{cdpExt(dps...)}}).cert
 	}
-	relLeaf := withCDP(cdp{name: dpRelCN("CRL1")})
 	issuerDPLeaf := withCDP(cdp{name: dpFullURI(crlURL), crlIssuer: true})
 	reasonsLeaf := withCDP(cdp{name: dpFullURI(crlURL), reasons: true})
 	mixedLeaf := withCDP(cdp{name: dpFullURI(crlURL), reasons: true}, cdp{name: dpFullURI("http://crl.pki.test/full.crl")})
@@ -217,8 +216,8 @@ func TestCRLScopeOf(t *testing.T) {
 		{"other issuer", tCRLWith(t, root, nil), leaf.cert, a.cert, CRLOutOfScope},
 		{"national CRL shape (AKI, CRL Number, entries with invalidityDate)", nationalShape, leaf.cert, a.cert, CRLComplete},
 		{"IDP onlyContainsAttributeCerts", tCRLWith(t, a, []pkix.Extension{idpRaw(nil, true)}), leaf.cert, a.cert, CRLOutOfScope},
-		{"IDP nameRelativeToCRLIssuer = CDP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpRelCN("CRL1"), false)}), relLeaf, a.cert, CRLComplete},
-		{"IDP nameRelativeToCRLIssuer ≠ CDP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpRelCN("CRL2"), false)}), relLeaf, a.cert, CRLOutOfScope},
+		// Go-ийн x509 нь CDP-д nameRelativeToCRLIssuer-тэй гэрчилгээг задлахгүй тул гэрчилгээ fullName-тэй: таарахгүй.
+		{"IDP nameRelativeToCRLIssuer vs fullName CDP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpRelCN("CRL1"), false)}), leaf.cert, a.cert, CRLOutOfScope},
 		{"IDP name matches only a cRLIssuer DP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpFullURI(crlURL), false)}), issuerDPLeaf, a.cert, CRLOutOfScope},
 		{"IDP name matches a reasons-limited DP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpFullURI(crlURL), false)}), reasonsLeaf, a.cert, CRLPartial},
 		{"IDP name matches the full DP", tCRLWith(t, a, []pkix.Extension{idpRaw(dpFullURI("http://crl.pki.test/full.crl"), false)}), mixedLeaf, a.cert, CRLComplete},

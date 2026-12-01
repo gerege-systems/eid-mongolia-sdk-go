@@ -7,7 +7,6 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -68,18 +67,18 @@ func v16Cases() []vCase {
 		in("dss-tsa-revoked-before-cessation"),          // TSA revoked T (genTime-аас өмнө) cessationOfOperation → timestamp_invalid
 		in("dss-tsa-no-revocation"),                     // TSA-ийн нотолгоо алга → revocation_unavailable
 		in("dss-tsa-crl-only"),                          // TSA-д зөвхөн цэвэр 04 CRL → valid
-		in("objstm-chunked-large"),                      // 200 хуудас, 20k /Alt-тай tag объект, ObjStm бүр 200 гишүүн, B-B → задарна
-		in("objstm-work-over-bound"),                    // 1000 гишүүн × ~6.7 MB: Σ хос × урт > 200 × 32 MiB → PDF_INVALID
-		in("objstm-pair-reads-over-bound"),              // ганц ObjStm 8193 гишүүн: Σ хос² > 2^26 → PDF_INVALID
+		in("objstm-chunked-large"),                      // 620 хуудас, 62k tag объект, ObjStm бүр 200 гишүүн (v15-д > 1 GiB), B-B → задарна
+		in("objstm-work-over-bound"),                    // 1300 гишүүн × ~6.7 MB (зай): задлалтын ажил > 2^33 → PDF_INVALID
+		in("objstm-pair-reads-over-bound"),              // ганц ObjStm 5793 гишүүн: Σ хос² > 2^25 → PDF_INVALID
 	}
 }
 
 // objStmWorkLimit, objStmPairReadsLimit, objStmCompressedWeight — validate.maxObjStmWork, maxObjStmPairReads,
 // objStmCompressedWeight (README v16).
 const (
-	objStmWorkLimit        = 1 << 31
+	objStmWorkLimit        = 1 << 33
 	objStmPairReadsLimit   = 1 << 25
-	objStmCompressedWeight = 4
+	objStmCompressedWeight = 32
 )
 
 // objStmStats — урьдчилсан шалгалтын ObjStm-ийн ажил (validate.chargeObjStm-тэй ижил): posSum = Σ First + offset,
@@ -184,15 +183,15 @@ func v16Inputs(t *testing.T, p *goldenPKI) map[string][]byte {
 		"dss-tsa-crl-only":                          tsaDSS(nil, clean04),
 
 		"objstm-chunked-large":         vSignWith(t, p, v16Tagged(t), p.citizen, "GOLDEN TESTOV", vSigOpts{}),
-		"objstm-work-over-bound":       vObjStmEndPDF(1000, 6_720_000, 512<<10),
-		"objstm-pair-reads-over-bound": vManyMembersPDF(8193),
+		"objstm-work-over-bound":       vObjStmEndPDF(1300, 6_720_000, 512<<10),
+		"objstm-pair-reads-over-bound": vManyMembersPDF(5793),
 	}
 }
 
-// v16Tagged — vTaggedPDF(20000, 200, 250): хуучин 1 GiB хилийг давдаг, шинэ хоёр хилд багтдаг (уншигчид хөнгөн).
+// v16Tagged — vTaggedPDF(62000, 200): v14/v15-ийн 1 GiB хилийг давдаг, шинэ хоёр хилд багтдаг.
 func v16Tagged(t *testing.T) []byte {
 	t.Helper()
-	doc, st := vTaggedPDF(20000, 200, 250)
+	doc, st := vTaggedPDF(62000, 200)
 	if st.v15 <= 1<<30 || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit {
 		t.Fatalf("tagged: ObjStm ажил %+v", st)
 	}
@@ -341,9 +340,9 @@ func vIDPExt(uris []string, user, ca, someReasons, indirect bool) pkix.Extension
 
 // vTaggedPDF — бүтцийн хувьд бодит tagged PDF (гарын үсэггүй): paras/100 хуудас (FlateDecode content, MCID бүхий 100
 // мөр), StructTreeRoot → Document → Sect (хуудас бүрд) → P (MCID), ParentTree (10 хуудас тутам Kids навч), бүх толь
-// perStream гишүүнтэй FlateDecode ObjStm-д (iText 200, qpdf 100), xref stream /W [1 4 2]. altLen > 0 бол P бүр ийм урттай
-// /Alt тайлбартай. st — урьдчилсан шалгалтын ObjStm-ийн ажил.
-func vTaggedPDF(paras, perStream, altLen int) (doc []byte, st objStmStats) {
+// perStream гишүүнтэй FlateDecode ObjStm-д (iText 200, qpdf 100), xref stream /W [1 4 2]. st — урьдчилсан
+// шалгалтын ObjStm-ийн ажил.
+func vTaggedPDF(paras, perStream int) (doc []byte, st objStmStats) {
 	pages := (paras + 99) / 100
 	const base = 7
 	pageNum := func(k int) int { return base + 3*k }
@@ -374,11 +373,7 @@ func vTaggedPDF(paras, perStream, altLen int) (doc []byte, st objStmStats) {
 		for i := lo; i < hi; i++ {
 			fmt.Fprintf(&pk, "%s ", ref(pBase+i))
 			fmt.Fprintf(&cs, "/P <</MCID %d>> BDC (Paragraph %d on page %d) Tj T* EMC\n", i-lo, i+1, k+1)
-			alt := ""
-			if altLen > 0 {
-				alt = fmt.Sprintf(" /Alt (%s)", vAltText(i, altLen))
-			}
-			objs[pBase+i] = fmt.Sprintf("<< /Type /StructElem /S /P /P %s /Pg %s /K %d%s >>", ref(pageNum(k)+2), ref(pageNum(k)), i-lo, alt)
+			objs[pBase+i] = fmt.Sprintf("<< /Type /StructElem /S /P /P %s /Pg %s /K %d >>", ref(pageNum(k)+2), ref(pageNum(k)), i-lo)
 		}
 		cs.WriteString("ET\n")
 		contents[pageNum(k)+1] = zdeflate(cs.Bytes())
@@ -471,18 +466,6 @@ func vTaggedPDF(paras, perStream, altLen int) (doc []byte, st objStmStats) {
 	return b.Bytes(), st
 }
 
-// vAltText — n урттай, мөр бүрд өөр /Alt текст: үгс + элементийн sha256 hex (бодит текст шиг шахагдана — CheckStructure-ийн
-// 16×len(doc) уншилтын төсөвт багтана; хэт давтагдсан текст 16 дахиас илүү шахагдана).
-func vAltText(i, n int) string {
-	words := []string{"contract", "party", "clause", "amount", "date", "signature", "payment", "term", "notice", "annex"}
-	var b bytes.Buffer
-	for k := 0; b.Len() < n; k++ {
-		sum := sha256.Sum256([]byte(strconv.Itoa(i*131 + k)))
-		fmt.Fprintf(&b, "%s %x ", words[(i*7+k*3+k*k)%len(words)], sum[:6])
-	}
-	return b.String()[:n]
-}
-
 func zdeflate(b []byte) []byte {
 	var z bytes.Buffer
 	w := zlib.NewWriter(&z)
@@ -496,7 +479,7 @@ func zdeflate(b []byte) []byte {
 // 1 GiB) — хоёр хилд багтаж CheckStructure-ийг давна; -race-гүй үед гарын үсэгтэй хувилбар end-to-end задарна (CI-д
 // ~10 с; -race-тэй ~2 мин тул алгасна — end-to-end-ийг корпусын objstm-chunked-large хамарна).
 func TestObjStmWorkRealisticLarge(t *testing.T) {
-	doc, st := vTaggedPDF(150000, 200, 0)
+	doc, st := vTaggedPDF(150000, 200)
 	t.Logf("tagged: %d bytes, ObjStm %+v", len(doc), st)
 	if st.v15 <= 1<<30 || st.work > objStmWorkLimit || st.reads > objStmPairReadsLimit || len(doc) > validate.MaxPAdESInputBytes {
 		t.Fatalf("тестийн баримт: %d байт, %+v", len(doc), st)

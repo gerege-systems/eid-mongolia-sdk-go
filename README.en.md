@@ -1023,10 +1023,15 @@ for _, s := range rep.Signatures {
 - CRL scope, OCSP responder, TSA (validate corpus v16): a CRL must cover the certificate (RFC 5280 §6.3.3) — the issuer
   has `cRLSign`; Issuing Distribution Point `onlyContainsUserCerts`/`onlyContainsCACerts` match the certificate type and
   a distributionPoint name matches the certificate's CDP; indirect CRLs and unknown critical (CRL or entry) extensions →
-  not counted; delta CRLs and `onlySomeReasons` → "revoked" evidence only, never "good". An OCSP response is signed by the
-  issuer itself or by its delegated responder: issued by that CA, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`, valid at
-  the response's producedAt. The timestamp's TSA certificate is checked from the same sources (online → DSS): revoked (at
-  any time) → the timestamp is not trusted (`timestamp_invalid`); undetermined → `revocation_unavailable`.
+  not counted; delta CRLs, `onlySomeReasons` and a reasons-limited distribution point of the certificate's CDP → "revoked"
+  evidence only, never "good"; an object stream referenced by the xref with `/Extends` → `PDF_INVALID`. An OCSP response
+  is signed by the issuer itself or by its delegated responder: issued by that CA, `id-kp-OCSPSigning`,
+  `id-pkix-ocsp-nocheck` (stricter than RFC 6960: a responder without nocheck is not used — eID's responders carry it;
+  without other evidence the result is `revocation_unavailable`, never an error), valid at the response's producedAt. The
+  timestamp's TSA certificate is checked from the same sources (online → DSS, at genTime): revoked AFTER genTime with
+  `affiliationChanged`/`superseded`/`cessationOfOperation` → the timestamp stays trusted (RFC 3161 §4 — a retired TSA);
+  at/before genTime, or `keyCompromise`/`cACompromise`/unspecified/no reason → not trusted (`timestamp_invalid`);
+  undetermined → `revocation_unavailable`.
 - **Untrusted PDF.** `Prepare`/`ValidatePDF`/`Verify`/`Complete` check array/dictionary nesting before parsing
   (`> 256` → `PDF_INVALID` in `Prepare`/`ValidatePDF`/`Verify`, `STATE_INVALID` in `Complete`; in both,
   `errors.Is(err, pades.ErrPDFStructure)`) (v0.7.2; previously a ~2 MB `[[[…` document
