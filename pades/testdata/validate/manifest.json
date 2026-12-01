@@ -6821,8 +6821,8 @@
       }
     },
     {
-      "name": "dss-ocsp-stream-indirect-decodeparms",
-      "input": "validate/input/dss-ocsp-stream-indirect-decodeparms.pdf",
+      "name": "dss-ocsp-stream-predictor",
+      "input": "validate/input/dss-ocsp-stream-predictor.pdf",
       "offline": true,
       "expect": {
         "indication": "indeterminate",
@@ -6830,8 +6830,7 @@
           {
             "indication": "indeterminate",
             "problems": [
-              "revocation_unavailable",
-              "modified_after_signing"
+              "revocation_unavailable"
             ],
             "signer_name": "GOLDEN TESTOV",
             "claimed_name": "GOLDEN TESTOV",
@@ -6845,7 +6844,7 @@
               "trusted": true
             },
             "covers_whole_document": false,
-            "extended_by_signatures_only": false,
+            "extended_by_signatures_only": true,
             "later_signatures": 0,
             "visible_later_signature": false,
             "visible": false,
