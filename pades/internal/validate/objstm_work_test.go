@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/gerege-systems/pdf"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
-// ObjStm-ийн гишүүн хайлтын ажлын хил (maxObjStmWork = 200 × maxObjStmBytes, corpus v16): хилийн яг доорх дайсагнасан
-// хэлбэр (ганц том толгой — токенчлол; 200 гишүүн × 32 MiB — inflate) CheckStructure-ийг давж, gerege-systems/pdf-ийн
-// бодит ажил хязгаартай хугацаанд дуусна; нэг гишүүн нэмэхэд татгалзана.
+// ObjStm-ийн гишүүн хайлтын ажлын хил (corpus v16; nesting.go chargeObjStm): Σ хос² ≤ 2^25, задлалтын ажил ≤ 2^33,
+// нэг дамжлага Σ хос × max(n, c) ≤ 2^30 — хил дээрх дайсагнасан хэлбэр бүр CheckStructure-ийг давж, gerege-systems/pdf-ийн
+// бодит ажил хязгаартай хугацаанд дуусна; хилээс дээш нь татгалзана.
 
 // objStmPDF — нэг FlateDecode ObjStm (/N = len(offs), гишүүн i = объект i+2, offset offs[i]) + бүгдийг заасан xref stream;
 // pad — файлын төгсгөлийн тайлбар (nestScan-ийн 16×len(doc) уншилтын төсөвт). Гарын үсэггүй.
@@ -135,8 +137,8 @@ func TestObjStmWorkBoundary(t *testing.T) {
 		t.Fatalf("хос² хил дээр (n=%d): %v", n, err)
 	}
 	// Задлалт (maxObjStmWork = 2^33, шахсан байтын жин 32): literal давамгай өгөгдөл (~2.3:1) 200 гишүүн × 2.6 MB — хилд
-	// багтана (~0.9 × 2^33), × 3.2 MB — хэтэрнэ; урт match-тай (зай) 96 × 32 MiB — нэг дамжлагын хилд (Σ хос × max(n, c)
-	// ≤ 3 GiB) багтана, 97 × 32 MiB — хэтэрнэ.
+	// багтана (~0.9 × 2^33), × 3.2 MB — хэтэрнэ; урт match-тай (зай) 32 × 32 MiB — нэг дамжлагын хилд (Σ хос × max(n, c)
+	// ≤ 2^30) багтана, 33 × 32 MiB — хэтэрнэ.
 	literal := func(size int) []byte {
 		data, f := endHeavy("alpha8", 200, size)
 		return objStmPDF(data, f, 200, 0)
@@ -145,10 +147,10 @@ func TestObjStmWorkBoundary(t *testing.T) {
 		t.Fatalf("задлалтын хилээс дээш: %v", err)
 	}
 	literalDoc := literal(2_600_000)
-	blankData, blankFirst := endHeavy("blank", 96, maxObjStmBytes-64<<10)
-	blankDoc := objStmPDF(blankData, blankFirst, 96, 2100<<10)
-	overData, overFirst2 := endHeavy("blank", 97, maxObjStmBytes-64<<10)
-	if err := CheckStructure(objStmPDF(overData, overFirst2, 97, 2100<<10)); !errors.Is(err, ErrStructure) {
+	blankData, blankFirst := endHeavy("blank", 32, maxObjStmBytes-64<<10)
+	blankDoc := objStmPDF(blankData, blankFirst, 32, 2100<<10)
+	overData, overFirst2 := endHeavy("blank", 33, maxObjStmBytes-64<<10)
+	if err := CheckStructure(objStmPDF(overData, overFirst2, 33, 2100<<10)); !errors.Is(err, ErrStructure) {
 		t.Fatalf("дамжлагын хилээс дээш: %v", err)
 	}
 	for name, d := range map[string][]byte{"literal": literalDoc, "blank": blankDoc} {
@@ -171,7 +173,7 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		doc  []byte
-	}{{fmt.Sprintf("header-heavy n=%d", n), headerDoc}, {"literal 200 × 2.6 MB", literalDoc}, {"blank 96 × 32 MiB", blankDoc}} {
+	}{{fmt.Sprintf("header-heavy n=%d", n), headerDoc}, {"literal 200 × 2.6 MB", literalDoc}, {"blank 32 × 32 MiB", blankDoc}} {
 		start := time.Now()
 		_, err := Extract(c.doc)
 		d := time.Since(start)
@@ -234,4 +236,85 @@ func extendsMembersPDF(chain, members int) []byte {
 	b.Write(rows.Bytes())
 	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", x)
 	return b.Bytes()
+}
+
+// fanPDF — нэг FlateDecode ObjStm (гишүүд 2…n+1, data/first) + dicts ширхэг энгийн толь, бүгдийн /FT /A /Subtype
+// /Contents нь target гишүүн рүү заана (кэшгүй Key нь лавлагаа бүрд гишүүнийг дахин хайна); pad — уншилтын төсөвт тайлбар.
+func fanPDF(data []byte, first, n, target, dicts, pad int) []byte {
+	var z bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&z, zlib.BestSpeed)
+	_, _ = zw.Write(data)
+	_ = zw.Close()
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	offs := map[int]int{1: b.Len()}
+	b.WriteString("1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+	stm := n + 2
+	offs[stm] = b.Len()
+	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n", stm, n, first, z.Len())
+	b.Write(z.Bytes())
+	b.WriteString("\nendstream\nendobj\n")
+	for k := range dicts {
+		id := stm + 1 + k
+		offs[id] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n<< /FT %d 0 R /A %d 0 R /Subtype %d 0 R /Contents %d 0 R >>\nendobj\n", id, target, target, target, target)
+	}
+	if pad > 0 {
+		b.WriteString("%" + strings.Repeat("x", pad) + "\n")
+	}
+	xid := stm + 1 + dicts
+	offs[xid] = b.Len()
+	var rows bytes.Buffer
+	row := func(typ byte, f2, f3 int) {
+		rows.WriteByte(typ)
+		rows.Write([]byte{byte(f2 >> 24), byte(f2 >> 16), byte(f2 >> 8), byte(f2)})
+		rows.Write([]byte{byte(f3 >> 16), byte(f3 >> 8), byte(f3)})
+	}
+	for id := 0; id <= xid; id++ {
+		switch o, ok := offs[id]; {
+		case ok:
+			row(1, o, 0)
+		case id >= 2 && id < stm:
+			row(2, stm, id-2)
+		default:
+			row(0, 0, 0)
+		}
+	}
+	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /XRef /Size %d /Root 1 0 R /W [1 4 3] /Length %d >>\nstream\n", xid, xid+1, rows.Len())
+	b.Write(rows.Bytes())
+	fmt.Fprintf(&b, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", offs[xid])
+	return b.Bytes()
+}
+
+// TestExtractLookupsCached — Extract бүх уншилтыг pdfwork.Cache-аар хийдэг тул нэг гишүүн рүү заасан олон лавлагаа нэг
+// хайлт л болно (CheckStructure-ийн тоолсон ажил). Кэшгүй үед (main, 4.5 GiB төсөвтэй хувилбар) 43–57 с / 17.6 с байсан
+// хэлбэрүүд: (A) 5 792 гишүүнтэй ObjStm-ийн СҮҮЛИЙН гишүүн рүү 16 000 толины 64 000 лавлагаа; (B) 31 MiB-ийн тэмдэгт мөр
+// агуулсан ганц гишүүн рүү мөн 64 000 лавлагаа.
+func TestExtractLookupsCached(t *testing.T) {
+	const n, dicts = 5792, 16000
+	hdata, hfirst, _ := headerHeavy(n)
+	strData := []byte("2 0 (" + strings.Repeat("x", 31<<20) + ")")
+	for _, c := range []struct {
+		name string
+		doc  []byte
+	}{
+		{"A: 16 000 dicts → last of 5 792 members", fanPDF(hdata, hfirst, n, 2+n-1, dicts, 0)},
+		{"B: 16 000 dicts → one 31 MiB string member", fanPDF(strData, 4, 1, 2, dicts, 4200<<10)},
+	} {
+		if err := CheckStructure(c.doc); err != nil {
+			t.Fatalf("%s: CheckStructure %v", c.name, err)
+		}
+		if raceEnabled {
+			continue
+		}
+		b := pdfwork.NewBudget()
+		start := time.Now()
+		_, err := extractWithBudget(c.doc, profileOwnSigner, b)
+		d := time.Since(start)
+		t.Logf("%s (%d B): Extract %v, stm %d B (%.1f%% of MaxStm), err %v", c.name, len(c.doc), d, b.Stm,
+			100*float64(b.Stm)/float64(b.StmMax), err)
+		if !errors.Is(err, ErrNoSignature) || d > 15*time.Second {
+			t.Errorf("%s: %v (%v)", c.name, err, d)
+		}
+	}
 }

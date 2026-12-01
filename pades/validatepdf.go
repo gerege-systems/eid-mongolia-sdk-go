@@ -179,7 +179,9 @@ func (s *onlineStatus) now() time.Time {
 const onlineOCSPMaxBytes = 16 << 10
 
 // ocsp — AIA responder бүрээс; олгогч эсвэл олгогчийн id-kp-OCSPSigning responder зурсан, CertID = энэ гэрчилгээ +
-// олгогч. revoked — шууд; good — одоо шинэлэг (validate.FreshAt); unknown → Issued=false (олгогч энэ serial-ийг мэдэхгүй).
+// олгогч. revoked — шууд; good — одоо шинэлэг (validate.FreshAt); unknown — хариугүйтэй адил: дараагийн URL, дараа нь CDP
+// CRL, дараа нь DSS (responder serial-ийг мэдэхгүй эсвэл хугацаа нь дууссан гэрчилгээнд хариулахаа больсон нь DSS-ийн
+// хүчинтэй нотолгоог арчихгүй; corpus v16). Гарын үсэг зурагч, CA, TSA-д ижил.
 func (s *onlineStatus) ocsp(cert, issuer *x509.Certificate) (validate.CertStatus, bool) {
 	req, err := ocsp.CreateRequest(cert, issuer, nil)
 	if err != nil {
@@ -205,9 +207,8 @@ func (s *onlineStatus) ocsp(cert, issuer *x509.Certificate) (validate.CertStatus
 			continue
 		case resp.Status == ocsp.Good:
 			return validate.CertStatus{Issued: true}, true
-		default:
-			return validate.CertStatus{}, true
 		}
+		// unknown (эсвэл бусад) — нотолгоо биш.
 	}
 	return validate.CertStatus{}, false
 }

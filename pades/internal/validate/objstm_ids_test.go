@@ -96,3 +96,15 @@ func TestGraphRecovered(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckObjStmIDsBudgetFailsClosed — the header-id check's reader exceeding its work budget is ErrStructure (it was
+// swallowed as "accepted"); the same document under the default budget passes.
+func TestCheckObjStmIDsBudgetFailsClosed(t *testing.T) {
+	doc := objStmIDsPDF(2, "3 0 5 5 ", "<<>> <<>>", map[int]int{3: 0, 5: 1})
+	if err := checkObjStmIDsWith(doc, pdfwork.NewBudget()); err != nil {
+		t.Fatalf("default budget: %v", err)
+	}
+	if err := checkObjStmIDsWith(doc, &pdfwork.Budget{PlainMax: pdfwork.MaxPlain, StmMax: 1}); !errors.Is(err, ErrStructure) {
+		t.Fatalf("exhausted budget: %v, want ErrStructure", err)
+	}
+}

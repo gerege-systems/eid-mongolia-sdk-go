@@ -168,34 +168,38 @@ func extractWithBudget(doc []byte, p profile, b *pdfwork.Budget) (sigs []RawSign
 	}
 	visible := map[uint32]bool{} // Sig толийн дугаар → widget харагдах
 	docID := ""
+	// Бүх уншилт нэг pdfwork.Cache-аар: шууд бус объект бүр (ObjStm-ийн гишүүн ч) нэг удаа resolve хийгдэнэ — дамжлага нь
+	// гишүүн тутамд нэг хайлт (CheckStructure-ийн хязгаарласан ажил). Кэшгүй Key нь лавлагаа бүрд гишүүнийг дахин хайж
+	// (`/FT /A /Subtype /Contents`-ийг нэг гишүүн рүү заасан мянган толь) хязгаарыг тойрдог байв (corpus v16).
+	c := pdfwork.NewCache()
 	for _, x := range rdr.Xref() {
-		obj := rdr.Resolve(x.Ptr(), x.Ptr())
+		obj := c.Entry(rdr, x.Ptr())
 		if obj.Kind() != pdf.Dict {
 			continue
 		}
-		if obj.Key("FT").Name() == "Sig" && obj.Key("V").Kind() == pdf.Dict {
-			vp, xp := obj.Key("V").GetPtr(), x.Ptr()
+		if c.Key(obj, "FT").Name() == "Sig" && c.Key(obj, "V").Kind() == pdf.Dict {
+			vp, xp := c.Key(obj, "V").GetPtr(), x.Ptr()
 			if vp.GetID() != xp.GetID() {
-				visible[vp.GetID()] = visible[vp.GetID()] || widgetVisible(obj)
+				visible[vp.GetID()] = visible[vp.GetID()] || widgetVisible(c, obj)
 			}
 		}
-		if u := obj.Key("A").Key("URI").RawString(); docID == "" && obj.Key("Subtype").Name() == "Link" {
+		if u := c.Key(c.Key(obj, "A"), "URI").RawString(); docID == "" && c.Key(obj, "Subtype").Name() == "Link" {
 			if rest, ok := strings.CutPrefix(u, apVerifyPrefix); ok && uuidRe.MatchString(rest) {
 				docID = rest // verify хуудасны холбоос (PRECHECKS.md: эхнийх)
 			}
 		}
-		if obj.Key("Contents").IsNull() || obj.Key("ByteRange").IsNull() {
+		if c.Key(obj, "Contents").IsNull() || c.Key(obj, "ByteRange").IsNull() {
 			continue
 		}
 		// DocTimeStamp (PAdES-LTA) нь өөр бүтэцтэй (TSTInfo-г гарын үсэг гэж шалгавал худлаа
 		// «хүчингүй» гарна) — одоохондоо алгасна.
-		if t := obj.Key("Type").Name(); t != "" && t != "Sig" {
+		if t := c.Key(obj, "Type").Name(); t != "" && t != "Sig" {
 			continue
 		}
 		if len(sigs) == maxSignatures {
 			return nil, ErrTooMany
 		}
-		s := extractSignature(doc, obj)
+		s := extractSignature(doc, c, obj)
 		ptr := x.Ptr()
 		s.objNum = int(ptr.GetID())
 		sigs = append(sigs, s)
@@ -206,7 +210,7 @@ func extractWithBudget(doc []byte, p profile, b *pdfwork.Budget) (sigs []RawSign
 	for i := range sigs {
 		sigs[i].Visible = visible[uint32(sigs[i].objNum)] // #nosec G115 -- xref-ийн дугаар
 	}
-	if dss := extractDSS(rdr.Trailer().Key("Root").Key("DSS")); dss != nil {
+	if dss := extractDSS(c, c.Key(c.Key(rdr.Trailer(), "Root"), "DSS")); dss != nil {
 		for i := range sigs {
 			sigs[i].DSS = dss
 		}
@@ -275,37 +279,37 @@ func (s RawSignature) ByteRange() []int64 { return s.byteRange }
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // widgetVisible — гарын үсгийн widget хуудсан дээр харагдах эсэх: /AP-тэй эсвэл /Rect-ийн өргөн, өндөр хоёулаа 0 биш.
-func widgetVisible(w pdf.Value) bool {
-	if !w.Key("AP").IsNull() {
+func widgetVisible(c *pdfwork.Cache, w pdf.Value) bool {
+	if !c.Key(w, "AP").IsNull() {
 		return true
 	}
-	r := w.Key("Rect")
+	r := c.Key(w, "Rect")
 	if r.Kind() != pdf.Array || r.Len() != 4 {
 		return false
 	}
-	return r.Index(0).Float64() != r.Index(2).Float64() && r.Index(1).Float64() != r.Index(3).Float64()
+	return c.Index(r, 0).Float64() != c.Index(r, 2).Float64() && c.Index(r, 1).Float64() != c.Index(r, 3).Float64()
 }
 
-func extractSignature(doc []byte, obj pdf.Value) RawSignature {
+func extractSignature(doc []byte, c *pdfwork.Cache, obj pdf.Value) RawSignature {
 	s := RawSignature{
-		SignerName: obj.Key("Name").Text(),
-		Reason:     obj.Key("Reason").Text(),
-		Location:   obj.Key("Location").Text(),
+		SignerName: c.Key(obj, "Name").Text(),
+		Reason:     c.Key(obj, "Reason").Text(),
+		Location:   c.Key(obj, "Location").Text(),
 	}
-	if m := obj.Key("M"); !m.IsNull() {
+	if m := c.Key(obj, "M"); !m.IsNull() {
 		if t, err := parsePDFDate(m.Text()); err == nil {
 			s.ClaimedTime = &t
 		}
 	}
-	contents := []byte(obj.Key("Contents").RawString())
-	br := byteRange(obj.Key("ByteRange"))
+	contents := []byte(c.Key(obj, "Contents").RawString())
+	br := byteRange(c, c.Key(obj, "ByteRange"))
 	signed, whole, ok := signedBytes(doc, br, contents)
 	if !ok {
 		s.Malformed = true
 		return s
 	}
 	s.CoversWhole, s.SignedEnd, s.byteRange = whole, br[2]+br[3], br
-	s.SubFilter = obj.Key("SubFilter").Name()
+	s.SubFilter = c.Key(obj, "SubFilter").Name()
 
 	p7, err := pkcs7.Parse(contents)
 	if err != nil || len(p7.Signers) != 1 || !boundedCerts(p7.Certificates) {
@@ -502,16 +506,17 @@ func signedBytes(doc []byte, br []int64, contents []byte) (signed []byte, whole,
 	return out, a1+l1 == n, true
 }
 
-func byteRange(v pdf.Value) []int64 {
+func byteRange(c *pdfwork.Cache, v pdf.Value) []int64 {
 	if v.Kind() != pdf.Array || v.Len() != 4 {
 		return nil
 	}
 	out := make([]int64, 0, 4)
 	for i := 0; i < 4; i++ {
-		if v.Index(i).Kind() != pdf.Integer {
+		e := c.Index(v, i)
+		if e.Kind() != pdf.Integer {
 			return nil
 		}
-		out = append(out, v.Index(i).Int64())
+		out = append(out, e.Int64())
 	}
 	return out
 }
@@ -682,17 +687,17 @@ const (
 // extractDSS — /DSS-ийн stream-уудыг тайлж уншина. Задрахгүй / хязгаар хэтэрсэн мөрийг алгасна (LTV-д
 // «дутуу» болно — fail-closed). DSS байхгүй бол nil. Нэг массив дахь ижил объектын давхар заалтыг нэг удаа уншина;
 // /Certs → /OCSPs → /CRLs дарааллаар нийт maxDSSTotal-аас хэтрэх мөрийг алгасна.
-func extractDSS(dss pdf.Value) *RawDSS {
+func extractDSS(c *pdfwork.Cache, dss pdf.Value) *RawDSS {
 	if dss.Kind() != pdf.Dict {
 		return nil
 	}
 	total := 0
 	read := func(key string) [][]byte {
-		arr := dss.Key(key)
+		arr := c.Key(dss, key)
 		var out [][]byte
 		seen := map[uint32]bool{}
 		for i := 0; i < arr.Len() && i < maxDSSItems; i++ {
-			e := arr.Index(i)
+			e := c.Index(arr, i)
 			if e.Kind() != pdf.Stream {
 				continue
 			}

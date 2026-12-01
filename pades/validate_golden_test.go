@@ -131,6 +131,8 @@ func vResponses(t *testing.T, p *goldenPKI) map[string][]vHTTP {
 		"online-revoked": {{http.MethodPost, ocspURL, req, resp(ocsp.Revoked, goldenTime.Add(-time.Hour).UTC())}},
 		// Цагийн тэмдгээс (T+1с) хойш цуцлагдсан: гарын үсэг хүчинтэй хэвээр.
 		"online-revoked-after-signing": {{http.MethodPost, ocspURL, req, resp(ocsp.Revoked, goldenTime.Add(3*time.Second).UTC())}},
+		// OCSP «unknown» — хариугүйтэй адил: CDP CRL (404) → DSS-ийн хүчинтэй нотолгоо (corpus v16).
+		"online-ocsp-unknown": {{http.MethodPost, ocspURL, req, resp(ocsp.Unknown, time.Time{})}},
 		// OCSP хариугүй (404) → CDP CRL.
 		"online-crl-revoked": {{http.MethodGet, crlURL, nil, crl(x509.RevocationListEntry{SerialNumber: cit.SerialNumber,
 			RevocationTime: goldenTime.Add(-2 * time.Hour).UTC()})}},
