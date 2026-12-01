@@ -99,62 +99,85 @@
   certificate; `claimed_name` carries `/Name`. The other half of v14 rule B stays: only later signatures that pass
   integrity count (`later-sig-integrity-failed` unchanged).
 - **v16** (`manifest.version` = 16; the four gaps left out of v14 — CRL scope, delegated OCSP responders, TSA
-  revocation, object-stream work bound; every earlier report unchanged, every new case offline, inputs written once by
-  `-update` — Go `v16Inputs`). Revocation cases use the v4 method: `golden/output/quartz-pdf13.pdf`'s signature revision +
-  a rebuilt DSS revision (T = 2026-10-14T04:00:00Z, TSA genTime T+1s, check time T+30s); CRLs below are signed by the
-  test 04, thisUpdate T−1h, nextUpdate T+30d.
+  revocation, object-stream work; every earlier report and input unchanged, every new case offline). Revocation cases use
+  the v4 method: `golden/output/quartz-pdf13.pdf`'s signature revision + a rebuilt DSS revision (T = 2026-10-14T04:00:00Z,
+  TSA genTime T+1s, check time T+30s); CRLs below are signed by the test 04, thisUpdate T−1h, nextUpdate T+30d.
+  **Regenerating:** inputs are written by the Go generator `v16Inputs` (`pades/validate_v16_test.go`) — delete the
+  `validate/input/<case>.pdf` files to rebuild, then `go test ./pades -run 'TestValidateGolden$' -update` (existing
+  inputs are never rewritten; expected reports are always recomputed). Keys, responder certificates and OCSP producedAt
+  are generated afresh, so a rebuild is not byte-identical, but every report must be.
 
   | case | input | what a port must do |
   |---|---|---|
   | `dss-crl-idp-user-certs` | citizen OCSP and every 04 CRL removed; 04 CRL with a critical IDP (distributionPoint = the citizen's CDP URI, `onlyContainsUserCerts`) | IDP scope matches → `valid`, revocation `good` |
   | `dss-crl-noncritical-ext` | same, CRL with an unknown **non-critical** extension | ignored → `valid` |
+  | `dss-crl-national-shape` | CRL shaped like the live national `MNICA-2022.crl` / `MNRCA-2021.crl`: only AKI + CRL Number, no IDP, two entries (other serials) with a non-critical Invalidity Date | complete → `valid` |
   | `dss-crl-idp-ca-certs` | IDP `onlyContainsCACerts` | citizen is not a CA → CRL does not cover it → `indeterminate` · `revocation_unavailable` |
   | `dss-crl-idp-other-dp` | IDP distributionPoint `http://crl.pki.test/04-part2.crl` (not in the citizen's CDP) | not covered → `indeterminate` |
   | `dss-crl-idp-some-reasons` | IDP with the citizen's CDP + `onlySomeReasons` | partial CRL: revocation evidence only, never `good` → `indeterminate` |
   | `dss-crl-idp-indirect` | IDP `indirectCRL` | indirect CRLs not supported → not covered → `indeterminate` |
   | `dss-crl-delta` | clean CRL with a critical Delta CRL Indicator | delta = partial → `indeterminate` |
-  | `dss-crl-delta-revoked` | clean complete 04 CRL + delta CRL listing the citizen (keyCompromise, T−2h) | a listed entry of a partial CRL (reason ≠ removeFromCRL) is revocation → `invalid` · `revoked` |
+  | `dss-crl-delta-revoked` | clean complete 04 CRL + delta CRL listing the citizen (keyCompromise, T−2h) | a listed entry of a partial CRL (reason ≠ removeFromCRL) is revocation → `invalid` · `revoked`; `ltv.complete` stays `true` and the level `-LT` because the clean complete CRL is LTV evidence — the same as the frozen v4 `dss-ocsp-revoked` / `dss-crl-revoked` (LTV is informational, revocation decides the indication) |
   | `dss-crl-unknown-critical` | CRL with an unknown **critical** extension | CRL unusable (RFC 5280 §5.2) → `indeterminate` |
   | `dss-ocsp-delegated` | citizen OCSP signed by a responder issued by 04: `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`, valid 2026-01-01…2030-01-01; 04 CRLs removed | delegated responder accepted → `valid` |
-  | `dss-ocsp-delegated-nocheck` | same responder without `id-pkix-ocsp-nocheck` | not used (fail-closed) → `indeterminate` |
+  | `dss-ocsp-delegated-nocheck` | same responder without `id-pkix-ocsp-nocheck` | not used (stricter than RFC 6960, see rules) → `indeterminate` |
   | `dss-ocsp-delegated-no-eku` | without `id-kp-OCSPSigning` | not used → `indeterminate` |
   | `dss-ocsp-delegated-expired` | responder valid 2026-01-01…2026-06-01 (before the response's producedAt) | the responder must be valid at producedAt → `indeterminate` |
   | `dss-ocsp-delegated-other-ca` | responder (EKU + nocheck) issued by `validate/pki/05.pem` | must be issued by the certificate's issuer → `indeterminate` |
-  | `dss-tsa-revoked` | TSA OCSP replaced by `revoked` (T−1h); 04 CRLs removed; citizen evidence intact | TSA revoked → timestamp not trusted (`trusted: false`, no `signing_time`), `timestamp_invalid`; the signature is evaluated at the check time → `indeterminate`, level B |
-  | `dss-tsa-revoked-after-signing` | TSA `revoked` at T+3s (after genTime) | same — a revoked TSA key can write any genTime, so the revocation time does not matter |
+  | `dss-tsa-revoked` | TSA OCSP replaced by `revoked` keyCompromise (T−1h); 04 CRLs removed; citizen evidence intact | revoked before genTime → timestamp not trusted (`trusted: false`, no `signing_time`), `timestamp_invalid`; the signature is evaluated at the check time → `indeterminate`, level B |
+  | `dss-tsa-revoked-after-signing` | TSA `revoked` keyCompromise at T+3s (after genTime) | key compromise → timestamp not trusted, as above |
+  | `dss-tsa-revoked-after-signing-affiliation` | TSA `revoked` affiliationChanged (3) at T+3s | retired TSA, revoked after genTime → timestamp kept: `valid`, `-LT` (the revoked-after-genTime response counts as the TSA's LTV evidence) |
+  | `dss-tsa-revoked-after-signing-superseded` | superseded (4) at T+3s | same → `valid` |
+  | `dss-tsa-revoked-after-signing-cessation` | cessationOfOperation (5) at T+3s | same → `valid` |
+  | `dss-tsa-revoked-before-cessation` | cessationOfOperation (5) at T (before genTime) | revoked at/before genTime → timestamp not trusted → `indeterminate` |
   | `dss-tsa-no-revocation` | TSA OCSP and 04 CRLs removed | TSA status undetermined → `revocation_unavailable` (timestamp still trusted) → `indeterminate` |
   | `dss-tsa-crl-only` | TSA OCSP removed, clean 04 CRL kept | TSA `good` via CRL → `valid` |
-  | `objstm-chunked-large` | tagged PDF (200 pages, 20 000 `/StructElem` P elements with a 250-character `/Alt`, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | Σ pairs × length > the v14 bound of 1 GiB but ≤ 200 × 32 MiB; Σ pairs² ≈ 4·10^6 ≤ 2^26 → parsed, signature report (v15: `PDF_INVALID`) |
-  | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 000 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | Σ pairs × length = 6.72·10^9 > 200 × 32 MiB → `PDF_INVALID` |
-  | `objstm-pair-reads-over-bound` | `objstm-many-members` shape with 8 193 members | Σ pairs² = 8193² > 2^26 → `PDF_INVALID` (8 192 is accepted) |
+  | `objstm-chunked-large` | tagged PDF (620 pages, 62 000 `/StructElem` P elements, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | v14/v15 work Σ pairs × length > 1 GiB (was `PDF_INVALID`); both v16 bounds hold → parsed, signature report |
+  | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 300 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | inflate work > 2^33 → `PDF_INVALID` |
+  | `objstm-pair-reads-over-bound` | `objstm-many-members` shape with 5 793 members | Σ pairs² = 5793² > 2^25 → `PDF_INVALID` (5 792 is accepted) |
 
-  Rules (Go `validate.CRLScopeOf`, `CRLRevokedIn`, `OCSPResponderOK`, `Validator.tsaRevocation`; `nesting.go`):
+  Rules (Go `validate.CRLScopeOf`, `CRLRevokedIn`, `OCSPResponderOK`, `BenignTSARevocation`, `Validator.tsaRevocation`;
+  `nesting.go` `chargeObjStm`; `objstm.go`):
   - **CRL scope** (RFC 5280 §6.3.3): out of scope unless crl.issuer = cert.issuer = issuer.subject, AKI = issuer SKI
     (when both present), issuer signature, issuer KeyUsage (when present) has `cRLSign`. CRL extensions: AKI, CRL Number,
     Freshest CRL, AIA known; Delta CRL Indicator → partial; IDP: `indirectCRL` or `onlyContainsAttributeCerts` → out;
     `onlyContainsUserCerts` + CA cert (basicConstraints cA) → out; `onlyContainsCACerts` + non-CA → out; a
-    distributionPoint name must match one cRLIssuer-less DistributionPoint of the certificate's CDP (fullName: any
-    GeneralName byte-equal; nameRelativeToCRLIssuer: whole DistributionPointName byte-equal), no CDP → out;
-    `onlySomeReasons` → partial; unparsable IDP → out; any other critical extension → out. Entry extensions: reasonCode,
-    invalidityDate known; certificateIssuer or any other critical → out. Complete → `revoked` if listed, else `good` when
-    fresh; partial → `revoked` if listed with a reason other than removeFromCRL (8), never `good`. The same rule applies to
-    DSS, online CDP CRLs, LTV coverage and the `Complete` collector.
+    distributionPoint name must match a DistributionPoint of the certificate's CDP that has no cRLIssuer (fullName: any
+    GeneralName byte-equal; nameRelativeToCRLIssuer: whole DistributionPointName byte-equal), no CDP → out; if the only
+    matching DPs carry `reasons` → partial (§6.3.3 d); an IDP without a DP name, or no IDP, while every cRLIssuer-less DP
+    of the certificate carries `reasons` → partial; `onlySomeReasons` → partial; unparsable IDP → out; any other critical
+    extension → out. Entry extensions: reasonCode, invalidityDate known; certificateIssuer or any other critical → out.
+    Complete → `revoked` if listed, else `good` when fresh; partial → `revoked` if listed with a reason other than
+    removeFromCRL (8), never `good`. Same rule for DSS, online CDP CRLs, LTV coverage and the `Complete` collector.
   - **Delegated OCSP responder** (RFC 6960 §4.2.2.2): a response with no embedded certificate, or embedding the issuer
     (byte-equal or same subject + SPKI), is the issuer's. Otherwise the embedded certificate must have issuer = the
     certificate's issuer subject and be signed by it, carry `id-kp-OCSPSigning` and `id-pkix-ocsp-nocheck`
     (1.3.6.1.5.5.7.48.1.5), and producedAt must lie within its notBefore…notAfter; else the response is ignored (DSS,
-    online, LTV, `Complete`).
+    online, LTV, `Complete`). Requiring nocheck is deliberately stricter than RFC 6960 §4.2.2.2.1 (which lets a client
+    check the responder's own revocation instead): eID's responders carry it; for any other issuer (e.g. a third-party
+    TSA) the response is simply not evidence — with nothing else the result is `revocation_unavailable`, never an error.
+    Online, an unusable or missing OCSP answer falls through to the CDP CRL and then to the DSS in the same order and
+    with the same timeouts as for the signer.
   - **TSA revocation**: after the timestamp is trusted (chain, EKU, validity at genTime), the TSA certificate's status
     comes from the same source as the signer's (online OCSP/CRL → DSS), evaluated at genTime, for any issuer in the
-    trusted chain (not only 04/05). `revoked` → timestamp not trusted (`timestamp_invalid`, `trusted: false`, check time
-    = now); undetermined → `revocation_unavailable` appended once after the signer's revocation problem.
-  - **Object-stream work bounds** (replace the single v14 «≤ 1 GiB»): per object stream, pairs = header pairs read (as in
-    v14) and length = decompressed length (uncompressed: min(rest of file, direct `/Length`)); reject when
-    Σ pairs × length > 200 × 32 MiB = 6 710 886 400 (inflate work) **or** Σ pairs² > 2^26 = 67 108 864 (header
-    tokenisation work). Measured on the Go reader (CI, 2026-12-01): the heaviest shape at each bound takes ~3 s
-    (200 members × 32 MiB) resp. ~10 s (one stream of 8 192 members; 22 497 members took 61 s). Any document whose FlateDecode
-    object streams hold ≤ 200 members each stays below the first bound (32 MiB inflate budget) and below the second up to
-    335 544 such members; a realistic 1 500-page tagged document (150 000 elements, ~3.3 MB) uses 2.6 GiB / 3·10^7.
+    trusted chain (not only 04/05). Revocation evidence carries a reason (OCSP revocationReason / CRL reasonCode; absent
+    → unspecified (0)); several revoked pieces of evidence merge to the earliest time and to a compromise-type reason if
+    any has one. The timestamp **stays trusted** when the TSA certificate was revoked strictly after genTime with reason
+    affiliationChanged (3), superseded (4) or cessationOfOperation (5) — a retired TSA (RFC 3161 §4, ETSI EN 319 102-1);
+    such a response/CRL entry also counts as the TSA's LTV evidence. Revocation at or before genTime, or with any other
+    reason (keyCompromise, cACompromise, unspecified, none), → timestamp not trusted (`timestamp_invalid`,
+    `trusted: false`, check time = now). Undetermined → `revocation_unavailable` appended once after the signer's
+    revocation problem. When the timestamp is kept, the signer's revocation is judged against genTime as before
+    (`revoked_after_signing` vs `revoked`).
+  - **Object-stream work** (replaces the single v14 «Σ pairs × length ≤ 1 GiB»), per FlateDecode or uncompressed object
+    stream: pairs = header pairs read (as in v14); n = decompressed length (uncompressed: min(rest of file, direct
+    `/Length`)); posSum = Σ over the pairs of min(First + offset, n) for offsets ≥ 0 (bytes the reader decodes to reach
+    each member); c = compressed length = min(direct `/Length`, rest of file) for FlateDecode, 0 for uncompressed. Reject
+    when Σ pairs² > 2^25 (header tokenisation) **or** Σ (posSum + 32 × ⌊posSum / n⌋ × c) > 2^33 (decoding; the weight
+    makes literal-heavy data, which decodes ~15× slower per byte than long matches, cost what it costs). Measured on the
+    Go reader on GitHub's ubuntu runner (2026-12-01, no race): see the numbers in `nesting.go`. A document whose object
+    streams are referenced by the xref and carry `/Extends` → `PDF_INVALID` (the reader re-scans the whole chain on every
+    lookup).
 - CA-д `session_id`, `doc_id`, `on_behalf_of_*`, `stamp_lookup` (бүртгэлээс), `key_medium` (бүртгэлээс) нэмэгдэж болно;
   харьцуулахдаа эдгээрийг хасна. `certificate_level` нь SDK-д (CA-д нэмэх санал).
 

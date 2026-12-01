@@ -162,7 +162,7 @@ func TestObjStmWorkBoundary(t *testing.T) {
 	if raceEnabled {
 		t.Skip("-race: уншигчийн бодит хугацааг хэмжихгүй (CheckStructure-ийн хил шалгагдсан)")
 	}
-	// Хил дээрх хамгийн хүнд хэлбэрүүдийн бодит хугацаа (ubuntu runner, 2026-12-01: ~3.5 с, ~3 с, ~2.4 с).
+	// Хил дээрх хамгийн хүнд хэлбэрүүдийн бодит хугацаа (ubuntu runner, 2026-12-01: 3.5–5.2 с, ~4 с, ~3.5 с).
 	for _, c := range []struct {
 		name string
 		doc  []byte
