@@ -80,7 +80,8 @@ func Rethrow(r any) {
 
 // Open — a library reader over doc whose reads are charged to b. It may panic (the library does); callers recover.
 func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
-	w := &reader{doc: doc, rd: bytes.NewReader(doc), b: b, stmAt: map[int64]int{}, stm: map[int]stmInfo{}, inStm: map[uint64]bool{}}
+	w := &reader{doc: doc, rd: bytes.NewReader(doc), b: b, stmAt: map[int64]int{}, stm: map[int]stmInfo{},
+		inStm: map[uint64]bool{}, starts: map[int64]bool{}, lookup: -1}
 	r, err := pdf.NewReader(w, int64(len(doc)))
 	if err != nil {
 		return nil, err
@@ -92,8 +93,10 @@ func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
 }
 
 type stmInfo struct {
-	measured bool
-	size     int64 // decoded length
+	measured         bool
+	size             int64 // decoded length
+	headerAt         int64 // the container's own xref offset
+	dataFrom, dataTo int64 // the encoded stream data [from, to) in the file
 }
 
 // reader — the io.ReaderAt behind a library reader. An object-stream container is recognised by the xref offset the
@@ -107,7 +110,12 @@ type reader struct {
 	stmAt     map[int64]int // xref offset of an object-stream container → index in the xref
 	stm       map[int]stmInfo
 	inStm     map[uint64]bool // ids of in-stream objects
+	starts    map[int64]bool  // xref offsets of plain objects
 	measuring bool
+	// lookup — the container whose member lookup is reading its encoded data (-1 none): those reads are the inflate
+	// input already charged to MaxStm with the decoded length, not lexed bytes. Any read outside that data, or at an
+	// object's own xref offset, ends it.
+	lookup int
 }
 
 var errLayout = fmt.Errorf("pdfwork: unexpected github.com/gerege-systems/pdf xref layout")
@@ -128,7 +136,11 @@ func (w *reader) attach(r *pdf.Reader) error {
 	}
 	containers := map[uint64]bool{}
 	for i := 0; i < xs.Len(); i++ {
-		if e := xs.Index(i); e.FieldByName("inStream").Bool() {
+		e := xs.Index(i)
+		if !e.FieldByName("inStream").Bool() && e.FieldByName("offset").Int() > 0 {
+			w.starts[e.FieldByName("offset").Int()] = true
+		}
+		if e.FieldByName("inStream").Bool() {
 			w.inStm[e.FieldByName("ptr").FieldByName("id").Uint()] = true
 			containers[e.FieldByName("stream").FieldByName("id").Uint()] = true
 		}
@@ -159,19 +171,31 @@ func (w *reader) ReadAt(p []byte, off int64) (int, error) {
 	if w.rdr != nil && len(p) > readQuantum {
 		p = p[:readQuantum]
 	}
-	w.b.plain(int64(len(p)))
 	if id, ok := w.stmAt[off]; ok && w.rdr != nil && !w.measuring {
 		s := w.stm[id]
 		if !s.measured {
-			s = w.measure(id)
+			s = w.measure(id, off)
 		}
 		w.b.stm(s.size)
+		w.b.plain(int64(len(p)))
+		w.lookup = id
+		return w.rd.ReadAt(p, off)
 	}
+	if w.lookup >= 0 {
+		if s := w.stm[w.lookup]; off > s.headerAt && off < s.dataTo && !w.starts[off] {
+			if off < s.dataFrom {
+				w.b.plain(int64(len(p))) // the rest of the container's dictionary
+			}
+			return w.rd.ReadAt(p, off) // encoded data: inflate input of the lookup (charged as its decoded length)
+		}
+		w.lookup = -1
+	}
+	w.b.plain(int64(len(p)))
 	return w.rd.ReadAt(p, off)
 }
 
 // measure — container id's decoded length, once per reader (the measurement is charged too).
-func (w *reader) measure(id int) (s stmInfo) {
+func (w *reader) measure(id int, at int64) (s stmInfo) {
 	w.measuring = true
 	defer func() {
 		w.measuring = false
@@ -179,7 +203,7 @@ func (w *reader) measure(id int) (s stmInfo) {
 			Rethrow(r)
 			s = stmInfo{} // unreadable: the lookup that follows fails the same way
 		}
-		s.measured = true
+		s.measured, s.headerAt = true, at
 		w.stm[id] = s
 	}()
 	xs := w.rdr.Xref()
@@ -190,6 +214,11 @@ func (w *reader) measure(id int) (s stmInfo) {
 	// (checkObjStmGraph) rejects such a container; it measures as 0 here and is never decoded.
 	if w.refsIntoStream(v.RawData(), 0) {
 		return s
+	}
+	if f := reflect.ValueOf(v.RawData()).FieldByName("offset"); f.IsValid() && f.Kind() == reflect.Int64 {
+		if l := v.Key("Length").Int64(); l > 0 && f.Int() >= 0 {
+			s.dataFrom, s.dataTo = f.Int(), f.Int()+l
+		}
 	}
 	n, _ := io.Copy(io.Discard, io.LimitReader(v.Reader(), w.b.StmMax-w.b.Stm+1))
 	w.b.stm(n)
