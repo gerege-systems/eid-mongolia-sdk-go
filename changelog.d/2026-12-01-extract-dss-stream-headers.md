@@ -10,5 +10,5 @@
   count. Pointed at the last member of a 22 MiB literal-heavy object stream it ran ~9 s to the work budget before
   `PDF_INVALID`. eID's writers emit a direct `/Length`; header values that are plain indirect objects outside object
   streams (`/Length 12 0 R`) are still read.
-- **Checked:** PR CI (no local runs) — `TestExtractDSSStreamHeaderGuard` (192 hostile streams: work counter and time
+- **Checked:** PR CI (no local runs) — `TestExtractDSSStreamHeaderGuardContract` (192 hostile streams: work counter and time
   assertion, plus the unguarded cost logged for comparison; direct and classic-indirect `/Length` still read).

@@ -72,12 +72,12 @@ func dssPDF(streams int, length string, stmData []byte, stmFirst int, extra map[
 	return b.Bytes()
 }
 
-// TestExtractDSSStreamHeaderGuard — DSS stream-ийн /Length нь object stream-ийн гишүүн рүү заасан бол (64 × 3 stream, бүгд
+// TestExtractDSSStreamHeaderGuardContract — (the Contract workflow runs it with -v: the timings below land in its log) DSS stream-ийн /Length нь object stream-ийн гишүүн рүү заасан бол (64 × 3 stream, бүгд
 // 22 MiB literal давамгай ObjStm-ийн СҮҮЛИЙН гишүүн рүү) уншигчийн Value.Reader гишүүнийг stream бүрд кэшгүй хайдаг —
 // CheckStructure тоолдоггүй ажил (засварын өмнө MaxStm хүртэл ~9 с, дараа нь PDF_INVALID). Ийм stream-ийг алгасна
 // (нотолгоо алга): Extract хурдан дуусч, гарын үсэг задарна. Хууль ёсны DSS stream (шууд /Length, эсвэл object stream-д
 // БИШ энгийн шууд бус объект `/Length 8 0 R`) өмнөх шигээ уншигдана.
-func TestExtractDSSStreamHeaderGuard(t *testing.T) {
+func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 	data, first := endHeavy("alpha8", 1, 22<<20)
 	hostile := dssPDF(64, "2 0 R", data, first, nil)
 	if err := CheckStructure(hostile); err != nil {
