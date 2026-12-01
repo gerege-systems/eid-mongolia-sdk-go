@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.32.2 — 2026-12-01
+
+Patch release: PDF hardening; no API change. Well-formed PDFs and documents produced by the CA behave as before;
+documents malformed in the ways below are now rejected with `PDF_INVALID`. Golden vectors unchanged.
+
+### Security
+
+- **Bounded work per operation (`Prepare`, `SealPDF`, `SuggestPlacement`, `Complete`'s DSS revision, `ValidatePDF`):**
+  the node bound of v0.32.1 limited the page-tree walk but not the work behind it — the underlying PDF reader re-parses
+  an object on every access through a reference and re-inflates an object stream on every member lookup, so a
+  malformed page tree or object stream could still keep one call busy for hours. Every PDF read of one SDK operation is
+  now charged to one work budget: 64 MiB of plain reads, and 1.5 GiB for object-stream member lookups (each lookup is
+  charged its container's whole decoded length); past either → `PDF_INVALID`. Objects that the page walk, page
+  geometry, the content and signature scans touch repeatedly are resolved once per reader. Measured on the CI runner
+  with inputs built to reach the limits: 6.8 s (plain reads) and 14.7 s (object-stream lookups) for one operation
+  before it is refused; the largest documents the structure check accepts still sign (full visible `Prepare` in
+  4.9 s / 6.6 s, about 56 % of the object-stream budget).
+- **Page-tree node bound:** one walk enters at most 1 + 33 × 65 537 = 2 162 722 nodes (was 2^18) — every legal tree up
+  to the page limit fits, whatever its fan-out; one more → `PDF_INVALID`.
+- **Direct page-tree kids:** a `/Kids` element that is a direct `/Page` or `/Pages` dictionary instead of an indirect
+  reference (ISO 32000-1 §7.7.3.2) → `PDF_INVALID`.
+- **Object-stream header vs xref disagreement:** different readers could take different header entries for the same
+  object. The structure check now rejects a header id that is negative, ≥ 2^21 or not an int64, a duplicated id, and
+  an xref entry whose header pair is missing or carries another object number.
+- **Verify-page scan:** at most 131 072 `/Annots` entries per operation; one more → `PDF_INVALID`.
+
 ## v0.32.1 — 2026-12-01
 
 Patch release: two hardening fixes; no API change. Inputs produced by the CA and well-formed PDFs behave as before.
