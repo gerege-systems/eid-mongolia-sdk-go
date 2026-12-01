@@ -188,8 +188,10 @@ func readStamp(r *pdf.Reader, c *pdfwork.Cache, widget, sig any, rev int) (docID
 	if f := c.Key(n, "Filter"); !f.IsNull() || f.GetPtr() != n.GetPtr() {
 		return "", end
 	}
-	if pdfwork.NewStreamGuard(r).Unsafe(n) { // /Length нь object stream доторх объект руу — уншихгүй (pdfwork.StreamGuard)
-		return "", end
+	// Толгой нь object stream руу эсвэл /Filter /DecodeParms-д лавлагаатай (pdfwork.StreamGuard) — уншихгүй; ганц
+	// widget-тэй нэр дэвшигчийн stream уншигдахгүй байгаатай адил алдаа (docIDFromStamps-ийн recover → PDF_INVALID).
+	if pdfwork.NewStreamGuard(r).Unsafe(n) {
+		panic("дардасны stream-ийн толгойг аюулгүй уншиж чадахгүй")
 	}
 	head, _ := io.ReadAll(io.LimitReader(n.Reader(), stampMarkerMax))
 	if sm := stampMarkerRe.FindSubmatch(head); sm != nil && string(sm[2]) == strconv.Itoa(rev) {

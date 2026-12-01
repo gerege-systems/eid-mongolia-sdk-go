@@ -35,17 +35,19 @@ func stampGuardPDF(hdr, marker string) []byte {
 	return b.Bytes()
 }
 
-// TestReadStampStreamGuard — дардасны stream-ийн толгойд шууд бус /DecodeParms (pdfwork.StreamGuard) бол /Filter-тэй
-// дардас шиг алгасна (docId ""); ижил дардас шууд /Length-тэй бол маркерын docId уншигдана.
+// TestReadStampStreamGuard — дардасны stream-ийн толгойн /DecodeParms лавлагаатай (pdfwork.StreamGuard) бол stream-ийг
+// уншихгүй: уншигдахгүй stream-тэй адил panic (docIDFromStamps → PDF_INVALID, TestDocIDFromStampsMalformed-ийн дүрэм);
+// /Filter-тэй дардас өмнөх шигээ docId ""; шууд /Length-тэй бол маркерын docId уншигдана.
 func TestReadStampStreamGuard(t *testing.T) {
 	const id = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 	marker := "/EIDVerify <</URL (https://ca.eidmongolia.mn/verify/" + id + "/1)>> BDC\n"
 	for _, c := range []struct {
 		name, hdr, want string
+		panics          bool
 	}{
-		{"direct /Length", "/Length %d", id},
-		{"/DecodeParms holding a reference", "/Length %d /DecodeParms [8 0 R]", ""},
-		{"/Filter (unchanged rule)", "/Length %d /Filter /FlateDecode", ""},
+		{"direct /Length", "/Length %d", id, false},
+		{"/DecodeParms holding a reference", "/Length %d /DecodeParms [8 0 R]", "", true},
+		{"/Filter (unchanged rule)", "/Length %d /Filter /FlateDecode", "", false},
 	} {
 		doc := stampGuardPDF(c.hdr, marker)
 		r, err := pdfwork.Open(doc, pdfwork.NewBudget())
@@ -53,7 +55,20 @@ func TestReadStampStreamGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 		xr := r.Xref()
-		got, end := readStamp(r, pdfwork.NewCache(), xr[5].Ptr(), xr[6].Ptr(), 1)
+		var got string
+		var end int64
+		panicked := func() (p bool) {
+			defer func() { p = recover() != nil }()
+			got, end = readStamp(r, pdfwork.NewCache(), xr[5].Ptr(), xr[6].Ptr(), 1)
+			return false
+		}()
+		if panicked != c.panics {
+			t.Errorf("%s: panicked %v, want %v", c.name, panicked, c.panics)
+			continue
+		}
+		if c.panics {
+			continue
+		}
 		if got != c.want || end != 50 {
 			t.Errorf("%s: docId %q end %d, want %q 50", c.name, got, end, c.want)
 		}
