@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/gerege-systems/pdf"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // DSS — нэг гарын үсгийн LTV өгөгдөл (DER). Хуучин DSS-ийн stream-тэй байт-ижил зүйлийг дахин бичихгүй
@@ -55,6 +57,7 @@ func (o Op) AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 	// Хуучин stream-ууд: sha256(агуулга) → заалт.
 	known := map[[32]byte]string{}
 	lists := map[string][]string{}
+	guard := pdfwork.NewStreamGuard(inc.rdr)
 	for _, key := range []string{"Certs", "OCSPs", "CRLs"} {
 		arr := old.Key(key)
 		ap := arr.GetPtr()
@@ -65,7 +68,9 @@ func (o Op) AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 				return nil, err
 			}
 			lists[key] = append(lists[key], ref.String())
-			if e.Kind() == pdf.Stream {
+			// Толгойн утга нь object stream доторх объект руу заасан stream-ийг уншихгүй (pdfwork.StreamGuard): хуучин
+			// заалт хэвээр, зөвхөн агуулгаар давхардлыг танихгүй.
+			if e.Kind() == pdf.Stream && !guard.Unsafe(e) {
 				if data, err := io.ReadAll(io.LimitReader(e.Reader(), maxDSSStream)); err == nil {
 					known[sha256.Sum256(data)] = ref.String()
 				}

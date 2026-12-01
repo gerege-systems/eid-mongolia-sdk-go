@@ -378,3 +378,41 @@ func (c *Cache) get(r ref, load func() pdf.Value) pdf.Value {
 	c.objs[r] = v
 	return v
 }
+
+// StreamGuard — for one reader: reports whether a stream's dictionary (header, its dictionaries and arrays, depth ≤ 32)
+// holds a reference to an object stored inside an object stream. The library's Value.Reader resolves /Length,
+// /Filter and /DecodeParms with its own uncached Key: each such reference is a full object-stream member lookup that
+// validate.CheckStructure does not count (64 DSS entries × 3 arrays × 3 keys pointed at the last member of a 22 MiB
+// literal-heavy stream reached MaxStm after ~70 lookups, ~9 s). Callers skip such a stream (absent evidence) instead of
+// reading it — the same rule as refsIntoStream for object-stream containers. Header values that are plain indirect
+// objects (`/Length 12 0 R` outside any object stream) stay readable: their lookup is one small parse.
+type StreamGuard struct{ in map[uint64]bool }
+
+// NewStreamGuard — the guard for reader r (object numbers stored in object streams, read once from r's xref).
+func NewStreamGuard(r *pdf.Reader) *StreamGuard {
+	g := &StreamGuard{in: map[uint64]bool{}}
+	xs := reflect.ValueOf(r.Xref())
+	for i := 0; i < xs.Len(); i++ {
+		e := xs.Index(i)
+		in, ptr := e.FieldByName("inStream"), e.FieldByName("ptr")
+		if !in.IsValid() || !ptr.IsValid() {
+			g.in = nil // unknown layout: every stream header counts as unsafe (fail closed)
+			return g
+		}
+		if in.Bool() {
+			g.in[ptr.FieldByName("id").Uint()] = true
+		}
+	}
+	return g
+}
+
+// Unsafe — v is a stream whose header references an object inside an object stream (or the xref layout is unknown).
+func (g *StreamGuard) Unsafe(v pdf.Value) bool {
+	if v.Kind() != pdf.Stream {
+		return false
+	}
+	if g.in == nil {
+		return true
+	}
+	return refsInto(reflect.ValueOf(v.RawData()), 0, g.in)
+}
