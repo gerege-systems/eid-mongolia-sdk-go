@@ -88,7 +88,8 @@ func checkObjStmIDsWith(doc []byte, b *pdfwork.Budget) (err error) {
 // ok = false when c is not a readable /Type /ObjStm stream (the library panics or the data cannot be decoded).
 func objStmHeaderIDs(r *pdf.Reader, c int) (ids []int64, ok bool, err error) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			pdfwork.Rethrow(r) // the work limit is not "unreadable": checkObjStmIDsWith makes it ErrStructure
 			ids, ok, err = nil, false, nil
 		}
 	}()
