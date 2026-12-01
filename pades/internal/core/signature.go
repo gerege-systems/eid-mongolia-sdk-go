@@ -79,23 +79,33 @@ func PrepareSignature(base []byte, signingTime time.Time, signerName string) (*P
 // PrepareSignatureWithReason — PrepareSignature + /Reason (хоосон биш бол; байгууллагын нэрийн өмнөөс гарын үсэгт
 // «<байгууллага>-ийг төлөөлж»). Урт нь ReasonMaxUnits-ээс хэтэрвэл /Reason бичихгүй — дуудагч өөрөө богиносгоно.
 func PrepareSignatureWithReason(base []byte, signingTime time.Time, signerName, reason string) (*Prepared, error) {
-	return prepareSignature(base, signingTime, signerName, reason, nil)
+	return Op{}.PrepareSignatureWithReason(base, signingTime, signerName, reason)
+}
+
+// PrepareSignatureWithReason — PrepareSignatureWithReason charged to o's budget.
+func (o Op) PrepareSignatureWithReason(base []byte, signingTime time.Time, signerName, reason string) (*Prepared, error) {
+	return o.prepareSignature(base, signingTime, signerName, reason, nil)
 }
 
 // PrepareSignatureVisible — PrepareSignatureWithReason + харагдах widget (APPEARANCE_SPEC.md): /Rect нь vis.Page
 // хуудсан дээр, /F 4, /AP /N form XObject (+ 2 фонт), widget тэр хуудасны /Annots-д. vis.Name нь /Name-тэй ижил
 // (бичигдэх ёстой — эс бөгөөс ErrAppearance).
 func PrepareSignatureVisible(base []byte, signingTime time.Time, signerName, reason string, vis Visible) (*Prepared, error) {
-	return prepareSignature(base, signingTime, signerName, reason, &vis)
+	return Op{}.PrepareSignatureVisible(base, signingTime, signerName, reason, vis)
 }
 
-func prepareSignature(base []byte, signingTime time.Time, signerName, reason string, vis *Visible) (out *Prepared, err error) {
+// PrepareSignatureVisible — PrepareSignatureVisible charged to o's budget.
+func (o Op) PrepareSignatureVisible(base []byte, signingTime time.Time, signerName, reason string, vis Visible) (*Prepared, error) {
+	return o.prepareSignature(base, signingTime, signerName, reason, &vis)
+}
+
+func (o Op) prepareSignature(base []byte, signingTime time.Time, signerName, reason string, vis *Visible) (out *Prepared, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	inc, err := openIncremental(base)
+	inc, err := openIncrementalB(base, o.budget())
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +161,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		// Үл харагдах (digitorus createVisualSignature, invisible): эхний хуудас.
 		var fld bytes.Buffer
 		fld.WriteString("<<\n  /Type /Annot\n  /Subtype /Widget\n  /Rect [0 0 0 0]\n")
-		if page, hasPage, err = firstPage(root.Key("Pages")); err != nil {
+		if page, hasPage, err = firstPage(inc.cache, root.Key("Pages")); err != nil {
 			return nil, err
 		}
 		if hasPage {
@@ -164,13 +174,13 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		if sigName(signerName) == "" || strings.TrimSpace(signerName) != vis.Name {
 			return nil, fmt.Errorf("%w: /Name бичигдэхгүй нэр", ErrAppearance)
 		}
-		if page, hasPage, err = nthPage(root.Key("Pages"), vis.Page); err != nil {
+		if page, hasPage, err = nthPage(inc.cache, root.Key("Pages"), vis.Page); err != nil {
 			return nil, err
 		}
 		if !hasPage {
 			return nil, fmt.Errorf("%w: хуудас %d алга", ErrAppearance, vis.Page)
 		}
-		box, rot, err := pageGeometry(page)
+		box, rot, err := pageGeometry(inc.cache, page)
 		if err != nil {
 			return nil, err
 		}
@@ -182,7 +192,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		if vis.Avoid {
 			// PLACEMENT_SPEC.md: move off existing page content (Exact: only report it); the requested rect stays
 			// when nothing is free.
-			pl := PlaceOnPage(page, box, rot, vis.X, vis.Y, vis.W, vis.H, vis.Exact)
+			pl := placeOnPage(inc.cache, page, box, rot, vis.X, vis.Y, vis.W, vis.H, vis.Exact)
 			placed = &pl
 			if pl.X != vis.X || pl.Y != vis.Y {
 				if rect, err = VisibleRect(box, rot, pl.X, pl.Y, vis.W, vis.H); err != nil {
@@ -219,7 +229,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 		}
 		if tm := vis.Tamper; tm != nil && tm.AnnotsPage != 0 {
 			if hasPage = tm.AnnotsPage > 0; hasPage {
-				if page, _, err = nthPage(root.Key("Pages"), tm.AnnotsPage); err != nil {
+				if page, _, err = nthPage(inc.cache, root.Key("Pages"), tm.AnnotsPage); err != nil {
 					return nil, err
 				}
 			}
@@ -252,7 +262,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 				continue
 			}
 			cat.WriteString(" /" + escapeName(key) + " ")
-			if err := serialize(&cat, acro.Key(key), ap.GetID(), 0); err != nil {
+			if err := serialize(inc.cache, &cat, inc.cache.key(acro, key), ap.GetID(), 0); err != nil {
 				return nil, fmt.Errorf("AcroForm /%s: %w", key, err)
 			}
 		}
@@ -260,7 +270,7 @@ func prepareSignature(base []byte, signingTime time.Time, signerName, reason str
 	cat.WriteString(" /Fields [")
 	fp := fields.GetPtr()
 	for i := range fields.Len() {
-		if err := serialize(&cat, fields.Index(i), fp.GetID(), 0); err != nil {
+		if err := serialize(inc.cache, &cat, inc.cache.index(fields, i), fp.GetID(), 0); err != nil {
 			return nil, fmt.Errorf("AcroForm /Fields: %w", err)
 		}
 		cat.WriteString(" ")
@@ -338,7 +348,7 @@ func addWidgetToPage(inc *incremental, page pdf.Value, widget uint32) error {
 	var arr bytes.Buffer
 	arr.WriteString("[")
 	for i := range annots.Len() {
-		if err := serialize(&arr, annots.Index(i), ap.GetID(), 0); err != nil {
+		if err := serialize(inc.cache, &arr, inc.cache.index(annots, i), ap.GetID(), 0); err != nil {
 			return fmt.Errorf("хуудасны /Annots: %w", err)
 		}
 		arr.WriteString(" ")
@@ -355,7 +365,7 @@ func addWidgetToPage(inc *incremental, page pdf.Value, widget uint32) error {
 			continue
 		}
 		b.WriteString(" /" + escapeName(key) + " ")
-		if err := serialize(&b, page.Key(key), pgp.GetID(), 0); err != nil {
+		if err := serialize(inc.cache, &b, inc.cache.key(page, key), pgp.GetID(), 0); err != nil {
 			return fmt.Errorf("хуудас /%s: %w", key, err)
 		}
 	}
@@ -423,8 +433,8 @@ func SignerDisplayName(cert *x509.Certificate) string {
 }
 
 // firstPage — /Pages модноос эхний /Page (digitorus findFirstPage; гүн ба зангилааны тоог walkPages хязгаарлана).
-func firstPage(v pdf.Value) (pdf.Value, bool, error) {
-	return nthPage(v, 1)
+func firstPage(c *objCache, v pdf.Value) (pdf.Value, bool, error) {
+	return nthPage(c, v, 1)
 }
 
 // pdfDate — "(D:YYYYMMDDHHmmSS+HH'mm')" (digitorus pdfDateTime; validator ownDate).

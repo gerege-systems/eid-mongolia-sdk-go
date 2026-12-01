@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 	"github.com/gerege-systems/pdf"
 )
 
@@ -42,18 +43,25 @@ type incremental struct {
 	nextID  uint32
 	entries []xrefEntry
 	stream  bool // base-ийн сүүлийн xref нь stream
+	budget  *pdfwork.Budget
+	cache   *objCache
 }
 
 // openIncremental — base-ийг задалж бичигч бэлдэнэ. digitorus/pdf хорлонтой оролтод panic хийдэг тул
 // recover. AppendPage нь хэрэглэгчийн гарын үсэггүй оролтыг шууд өгнө (HasSignatureObjects-ийн адил задлагч);
 // бусад дуудагч манай гаралт эсвэл нийтийн шалгагчаар (тусгаарлагдсан задлагч) шалгагдсан баримтыг өгнө.
 func openIncremental(base []byte) (inc *incremental, err error) {
+	return openIncrementalB(base, pdfwork.NewBudget())
+}
+
+// openIncrementalB — openIncremental whose reads are charged to b (the SDK operation's budget, work.go).
+func openIncrementalB(base []byte, b *pdfwork.Budget) (inc *incremental, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			inc, err = nil, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	rdr, err := pdf.NewReader(bytes.NewReader(base), int64(len(base)))
+	rdr, err := pdfwork.Open(base, b)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPDF, err)
 	}
@@ -63,7 +71,7 @@ func openIncremental(base []byte) (inc *incremental, err error) {
 	if rdr.Trailer().Key("Root").Kind() != pdf.Dict {
 		return nil, fmt.Errorf("%w: Catalog алга", ErrPDF)
 	}
-	inc = &incremental{rdr: rdr, base: base}
+	inc = &incremental{rdr: rdr, base: base, budget: b, cache: newObjCache()}
 	switch rdr.XrefInformation.Type {
 	case "table":
 	case "stream":
@@ -157,7 +165,7 @@ func (inc *incremental) finish(root uint32) ([]byte, error) {
 		p, tp := info.GetPtr(), tr.GetPtr()
 		if p == tp { // шууд (direct) /Info — CA-ийн бичигч хаядаг байв; профайл pades-client/1 (P3) хуулна
 			trailerExtra.WriteString(" /Info ")
-			if err := serialize(&trailerExtra, info, tp.GetID(), 0); err != nil {
+			if err := serialize(inc.cache, &trailerExtra, info, tp.GetID(), 0); err != nil {
 				return nil, fmt.Errorf("trailer /Info: %w", err)
 			}
 		} else {
@@ -225,7 +233,7 @@ func (inc *incremental) catalogCopy(w io.Writer, skip ...string) error {
 			continue
 		}
 		fmt.Fprintf(w, "  /%s ", escapeName(key))
-		if err := serialize(w, root.Key(key), rp.GetID(), 0); err != nil {
+		if err := serialize(inc.cache, w, inc.cache.key(root, key), rp.GetID(), 0); err != nil {
 			return fmt.Errorf("Catalog /%s: %w", key, err) //lint:ignore ST1005 Catalog = PDF объектын нэр
 		}
 		_, _ = io.WriteString(w, "\n")

@@ -10,6 +10,7 @@ import (
 	"github.com/gerege-systems/pdf"
 
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/assets"
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/qr"
 )
 
@@ -368,14 +369,15 @@ func VisibleRect(box [4]int, rot, x, y, w, h int) ([4]int, error) {
 }
 
 // pageGeometry — хуудасны (удамшсан) CropBox (байхгүй бол MediaBox) h100-аар хэвийн болгосон ба /Rotate (0–270).
-func pageGeometry(page pdf.Value) (box [4]int, rot int, err error) {
+// Objects are read through the operation's objCache (a large or self-referencing /Parent is parsed once).
+func pageGeometry(c *objCache, page pdf.Value) (box [4]int, rot int, err error) {
 	inh := func(key string) pdf.Value {
 		v := page
 		for range maxSerializeDepth {
-			if x := v.Key(key); !x.IsNull() {
+			if x := c.key(v, key); !x.IsNull() {
 				return x
 			}
-			if v = v.Key("Parent"); v.Kind() != pdf.Dict {
+			if v = c.key(v, "Parent"); v.Kind() != pdf.Dict {
 				break
 			}
 		}
@@ -390,7 +392,7 @@ func pageGeometry(page pdf.Value) (box [4]int, rot int, err error) {
 	}
 	var f [4]int
 	for i := range 4 {
-		e := b.Index(i)
+		e := c.index(b, i)
 		if e.Kind() != pdf.Integer && e.Kind() != pdf.Real {
 			return box, 0, fmt.Errorf("%w: хуудасны хайрцаг буруу", ErrAppearance)
 		}
@@ -411,13 +413,13 @@ func pageGeometry(page pdf.Value) (box [4]int, rot int, err error) {
 }
 
 // nthPage — /Pages модны n дэх (1-ээс) /Page (модны дарааллаар, гүн ≤ 32; walkPages-ийн зангилааны хязгаартай).
-func nthPage(v pdf.Value, n int) (pdf.Value, bool, error) {
+func nthPage(c *objCache, v pdf.Value, n int) (pdf.Value, bool, error) {
 	if n < 1 {
 		return pdf.Value{}, false, nil
 	}
 	var found pdf.Value
 	ok := false
-	err := walkPages(v, func(p pdf.Value) bool {
+	err := walkPages(c, v, func(p pdf.Value) bool {
 		if n--; n == 0 {
 			found, ok = p, true
 		}
@@ -440,7 +442,11 @@ func PageCount(doc []byte) (n int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	err = walkPages(inc.root().Key("Pages"), func(pdf.Value) bool {
+	return pageCount(inc)
+}
+
+func pageCount(inc *incremental) (n int, err error) {
+	err = walkPages(inc.cache, inc.cache.key(inc.root(), "Pages"), func(pdf.Value) bool {
 		n++
 		return n <= 1<<16
 	})
@@ -455,50 +461,70 @@ func PageCount(doc []byte) (n int, err error) {
 // `/A << /S /URI /URI verifyURI >>` (verifyURI = "https://ca.eidmongolia.mn/verify/" + docId, байт-ижил) annotation-тай
 // хуудас. Бүх хуудас verify бол n. Хуудсыг уншиж чадахгүй бол агуулгын хуудас гэж үзнэ.
 func DefaultStampPage(doc []byte, verifyURI string) (page, n int, err error) {
+	return Op{}.DefaultStampPage(doc, verifyURI)
+}
+
+// DefaultStampPage — DefaultStampPage charged to o's budget.
+func (o Op) DefaultStampPage(doc []byte, verifyURI string) (page, n int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			page, n, err = 0, 0, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	inc, err := openIncremental(doc)
+	inc, err := openIncrementalB(doc, o.budget())
 	if err != nil {
 		return 0, 0, err
 	}
-	pages, err := pageList(inc.root().Key("Pages"))
+	return defaultStampPage(inc, verifyURI)
+}
+
+func defaultStampPage(inc *incremental, verifyURI string) (page, n int, err error) {
+	c := inc.cache
+	pages, err := pageList(c, c.key(inc.root(), "Pages"))
 	if err != nil {
 		return 0, 0, err
 	}
-	n = len(pages)
-	for i := n - 1; i >= 0; i-- {
-		if !isVerifyPage(pages[i], verifyURI) {
-			return i + 1, n, nil
+	return lastContentPage(c, pages, verifyURI), len(pages), nil
+}
+
+// lastContentPage — the last page (1-based) that is not a verify page of verifyURI; all verify pages → len(pages).
+func lastContentPage(c *objCache, pages []pdf.Value, verifyURI string) int {
+	for i := len(pages) - 1; i >= 0; i-- {
+		if !isVerifyPage(c, pages[i], verifyURI) {
+			return i + 1
 		}
 	}
-	return n, n, nil
+	return len(pages)
 }
 
 // maxVerifyAnnots — isVerifyPage-ийн уншиx /Annots-ийн дээд тоо (PLACEMENT_SPEC §3.7-тэй ижил).
 const maxVerifyAnnots = 10000
 
 // isVerifyPage — хуудсын /Annots-д verifyURI руу заасан Link байгаа эсэх (PLACEMENT_SPEC §1a). Уншиж чадахгүй → false.
-func isVerifyPage(page pdf.Value, verifyURI string) (ok bool) {
+// Объектыг үйлдлийн objCache-аар уншина; нэг үйлдлийн бүх хуудсаар уншсан /Annots-ийн элемент > maxVerifyScanAnnots →
+// pdfwork.LimitError (ErrPDF).
+func isVerifyPage(c *objCache, page pdf.Value, verifyURI string) (ok bool) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			rethrowLimit(r)
 			ok = false
 		}
 	}()
-	annots := page.Key("Annots")
+	annots := c.key(page, "Annots")
 	if annots.Kind() != pdf.Array {
 		return false
 	}
 	for i := range min(annots.Len(), maxVerifyAnnots) {
-		a := annots.Index(i)
-		if a.Kind() != pdf.Dict || a.Key("Subtype").Name() != "Link" {
+		if c.annots++; c.annots > maxVerifyScanAnnots {
+			panic(&pdfwork.LimitError{What: fmt.Sprintf("verify хуудасны хайлт > %d annotation", maxVerifyScanAnnots)})
+		}
+		a := c.index(annots, i)
+		if a.Kind() != pdf.Dict || c.key(a, "Subtype").Name() != "Link" {
 			continue
 		}
-		act := a.Key("A")
-		if act.Kind() == pdf.Dict && act.Key("S").Name() == "URI" && act.Key("URI").Kind() == pdf.String &&
-			act.Key("URI").RawString() == verifyURI {
+		act := c.key(a, "A")
+		if act.Kind() == pdf.Dict && c.key(act, "S").Name() == "URI" && c.key(act, "URI").Kind() == pdf.String &&
+			c.key(act, "URI").RawString() == verifyURI {
 			return true
 		}
 	}

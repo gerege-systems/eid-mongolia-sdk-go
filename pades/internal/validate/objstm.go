@@ -1,10 +1,11 @@
 package validate
 
 import (
-	"bytes"
 	"reflect"
 
 	"github.com/gerege-systems/pdf"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // checkObjStmGraph — digitorus Reader.resolve нь ObjStm доторх объектыг уншихдаа агуулагч stream-ийг (мөн толгойн
@@ -22,11 +23,11 @@ import (
 // go.mod-д pin хийсэн хувилбарын бүтэц; талбар олдохгүй бол (хувилбар солигдсон) fail-closed.
 func checkObjStmGraph(doc []byte) (err error) {
 	defer func() {
-		if recover() != nil {
-			err = nil // digitorus энд panic хийдэг баримтыг дуудагч өөрөө PDF_INVALID болгоно
+		if r := recover(); r != nil {
+			err = graphRecovered(r) // digitorus-ийн panic → nil (дуудагч PDF_INVALID); ажлын хязгаар → ErrStructure
 		}
 	}()
-	r, err := pdf.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	r, err := pdfwork.Open(doc, pdfwork.NewBudget()) // /Extends гинж бүрийг дахин задалдаг — ажлыг хязгаарлана
 	if err != nil {
 		return nil
 	}

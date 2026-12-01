@@ -50,7 +50,12 @@ func PlaceCandidates(vw, vh, x, y, w, h int) [][2]int {
 // scan the page and return the final (x, y) and status. exact (§6a) → the requested rect is the only candidate (never
 // moved): "requested" when free, "overlap" when not.
 func PlaceOnPage(page pdf.Value, box [4]int, rot, x, y, w, h int, exact bool) Placement {
-	occ, err := Occupancy(page, box)
+	return placeOnPage(newObjCache(), page, box, rot, x, y, w, h, exact)
+}
+
+// placeOnPage — PlaceOnPage reading the page's objects through the operation's cache.
+func placeOnPage(c *objCache, page pdf.Value, box [4]int, rot, x, y, w, h int, exact bool) Placement {
+	occ, err := occupancy(c, page, box)
 	if err != nil {
 		return Placement{X: x, Y: y, Status: PlaceUnscanned}
 	}

@@ -362,6 +362,11 @@ func AppendVerifyPage(base []byte, p PageData) ([]byte, error) {
 // InsertVerifyPage — AppendVerifyPage; first бол хуудас үндсэн /Pages-ийн /Kids-ийн ЭХЭНД орж баримтын 1-р хуудас
 // болно (PAGE_SPEC.md §8a). Бусад бүх объект, дугаарлалт first-ээс үл хамаарна.
 func InsertVerifyPage(base []byte, p PageData, first bool) (out []byte, err error) {
+	return Op{}.InsertVerifyPage(base, p, first)
+}
+
+// InsertVerifyPage — InsertVerifyPage charged to o's budget.
+func (o Op) InsertVerifyPage(base []byte, p PageData, first bool) (out []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("%w: %v", ErrPDF, r)
@@ -379,7 +384,7 @@ func InsertVerifyPage(base []byte, p PageData, first bool) (out []byte, err erro
 	if err != nil {
 		return nil, err
 	}
-	inc, err := openIncremental(base)
+	inc, err := openIncrementalB(base, o.budget())
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +449,7 @@ func InsertVerifyPage(base []byte, p PageData, first bool) (out []byte, err erro
 			continue
 		}
 		pn.WriteString(" /" + escapeName(key) + " ")
-		if err := serialize(&pn, pages.Key(key), pp.GetID(), 0); err != nil {
+		if err := serialize(inc.cache, &pn, inc.cache.key(pages, key), pp.GetID(), 0); err != nil {
 			return nil, fmt.Errorf("/Pages /%s: %w", key, err)
 		}
 	}
@@ -455,14 +460,14 @@ func InsertVerifyPage(base []byte, p PageData, first bool) (out []byte, err erro
 		pn.WriteString(itoa(pageID) + " 0 R")
 		for i := range kids.Len() {
 			pn.WriteByte(' ')
-			if err := serialize(&pn, kids.Index(i), kp.GetID(), 0); err != nil {
+			if err := serialize(inc.cache, &pn, inc.cache.index(kids, i), kp.GetID(), 0); err != nil {
 				return nil, fmt.Errorf("/Pages /Kids: %w", err)
 			}
 		}
 		fmt.Fprintf(&pn, "] /Count %d >>", count+1)
 	} else { // [k1 k2 … <хуудас> 0 R] — элемент бүрийн ард зай
 		for i := range kids.Len() {
-			if err := serialize(&pn, kids.Index(i), kp.GetID(), 0); err != nil {
+			if err := serialize(inc.cache, &pn, inc.cache.index(kids, i), kp.GetID(), 0); err != nil {
 				return nil, fmt.Errorf("/Pages /Kids: %w", err)
 			}
 			pn.WriteByte(' ')

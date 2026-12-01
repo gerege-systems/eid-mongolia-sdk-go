@@ -30,6 +30,11 @@ const maxDSSStream = 4 << 20
 // AppendDSS — гарын үсэгтэй баримтын ард /DSS revision (гарын үсэггүй) нэмнэ (§4.1 R_dss, §4.4): хуучин
 // DSS-ийн бүх мөрийг хадгалж шинийг нэмсэн шинэ DSS толь + шинэ Catalog.
 func AppendDSS(signed []byte, d DSS) (out []byte, err error) {
+	return Op{}.AppendDSS(signed, d)
+}
+
+// AppendDSS — AppendDSS charged to o's budget.
+func (o Op) AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("%w: %v", ErrPDF, r)
@@ -38,7 +43,7 @@ func AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 	if len(d.Certs)+len(d.OCSPs)+len(d.CRLs) == 0 {
 		return nil, errors.New("pades: DSS хоосон")
 	}
-	inc, err := openIncremental(signed)
+	inc, err := openIncrementalB(signed, o.budget())
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +61,7 @@ func AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 		for i := range arr.Len() {
 			e := arr.Index(i)
 			var ref strings.Builder
-			if err := serialize(&ref, e, ap.GetID(), 0); err != nil {
+			if err := serialize(inc.cache, &ref, e, ap.GetID(), 0); err != nil {
 				return nil, err
 			}
 			lists[key] = append(lists[key], ref.String())
@@ -112,7 +117,7 @@ func AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 				continue
 			}
 			dss.WriteString(" /" + escapeName(key) + " ")
-			if err := serialize(&dss, vri.Key(key), vp.GetID(), 0); err != nil {
+			if err := serialize(inc.cache, &dss, inc.cache.key(vri, key), vp.GetID(), 0); err != nil {
 				return nil, fmt.Errorf("VRI: %w", err)
 			}
 		}
