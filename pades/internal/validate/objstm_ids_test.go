@@ -104,7 +104,12 @@ func TestCheckObjStmIDsBudgetFailsClosed(t *testing.T) {
 	if err := checkObjStmIDsWith(doc, pdfwork.NewBudget()); err != nil {
 		t.Fatalf("default budget: %v", err)
 	}
-	if err := checkObjStmIDsWith(doc, &pdfwork.Budget{PlainMax: pdfwork.MaxPlain, StmMax: 1}); !errors.Is(err, ErrStructure) {
+	// Exactly what opening the reader costs: the check's own reads (containers, headers) then exceed the budget.
+	b0 := pdfwork.NewBudget()
+	if _, err := pdfwork.Open(doc, b0); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkObjStmIDsWith(doc, &pdfwork.Budget{PlainMax: b0.Plain, StmMax: pdfwork.MaxStm}); !errors.Is(err, ErrStructure) {
 		t.Fatalf("exhausted budget: %v, want ErrStructure", err)
 	}
 }

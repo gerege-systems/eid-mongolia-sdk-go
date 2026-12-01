@@ -1011,7 +1011,7 @@ for _, s := range rep.Signatures {
   有效期（按时间戳的时间）、RFC 3161 令牌（TSA 证书链、critical timeStamping EKU）、签名之后的每个 revision 都只能是
   eID 的签名/LTV 所允许的形态（其他 → `modified_after_signing`）、可见签名（APPEARANCE_SPEC
   §5）、LTV 的完整性（`ltv`）。
-- 吊销（针对由 eID 的 04/05 签发的证书）：在线——AIA OCSP，否则 CDP CRL（由颁发者签名）；无响应
+- 吊销（针对由 eID 的 04/05 签发的证书）：在线——AIA OCSP（`unknown` 响应视为无响应），否则 CDP CRL（由颁发者签名）；无响应
   或 `Offline: true` 时使用文档的 DSS。两者都没有 → `revocation_unavailable`（indeterminate）。在时间戳之后
   被吊销 → `revoked_after_signing`（仍然有效）。网络上只会发送证书序列号（OCSP），不会发送文档。
 - 吊销证据规则（v0.7.2）：OCSP 必须针对**该**证书（CertID = 链中颁发者的名称/密钥 hash +
@@ -1022,7 +1022,7 @@ for _, s := range rep.Signatures {
 - CRL 范围、OCSP responder、TSA（validate 语料 v16）：CRL 必须覆盖该证书（RFC 5280 §6.3.3）——颁发者具有
   `cRLSign`；Issuing Distribution Point 的 `onlyContainsUserCerts`/`onlyContainsCACerts` 与证书类型相符，distributionPoint
   名称与证书的 CDP 相符；indirect CRL、未知的 critical 扩展（CRL 或条目）→ 不予采信；delta CRL、`onlySomeReasons`
-  以及证书 CDP 中受 `reasons` 限制的分发点 → 仅作为“revoked”证据，绝不作为“good”；xref 引用的 object stream 带
+  以及证书 CDP 中受 `reasons` 限制的分发点 → 仅作为“revoked”证据，绝不作为“good”；xref 引用的 `/Type /ObjStm` 带
   `/Extends` → `PDF_INVALID`。OCSP 响应由颁发者本身或其 delegated responder 签名：由该 CA 签发，具有 `id-kp-OCSPSigning`、
   `id-pkix-ocsp-nocheck`（比 RFC 6960 更严格：不使用无 nocheck 的 responder——eID 的 responder 带有该扩展；无其他证据时
   结果为 `revocation_unavailable`，而非错误），且在响应的 producedAt 时有效。时间戳的 TSA 证书按相同来源（在线 → DSS，于
@@ -1037,7 +1037,7 @@ for _, s := range rep.Signatures {
   进程/容器（带 CPU/内存限制）中解析。
 - **加固限制（validate 语料 v14）。** 解析之前：xref 段 ≤ 128（trailer + xref stream），xref stream 的 `/W` 每项 0…8 字节且总和大于 0，
   `/Index` 的 start + count ≤ 2^21，所有 xref stream 的行数合计 ≤ 2^21，xref/object stream 仅允许单个过滤器，解压后的
-  xref + object stream 合计 ≤ 32 MiB，object stream 成员查找工作量（头部对数 × 解压长度之和）自语料 v16 起改为：Σ 对数² ≤ 2^25 且 Σ（到达每个成员需解码的字节 + 32 × 压缩字节）≤ 2^33、Σ 对数 × max(解压长度, 压缩长度) ≤ 3 GiB（单个 object stream ≤ 5 792 个成员；按 200 分块的 1 500 页 tagged 文档可通过），xref 引用的 object stream 不得带 `/Extends` → 否则 `PDF_INVALID`。
+  xref + object stream 合计 ≤ 32 MiB，object stream 成员查找工作量（头部对数 × 解压长度之和）自语料 v16 起改为：Σ 对数² ≤ 2^25 且 Σ（到达每个成员需解码的字节 + 32 × 压缩字节）≤ 2^33、Σ 对数 × max(解压长度, 压缩长度) ≤ 2^30（单个 object stream ≤ 5 792 个成员），xref 引用的 `/Type /ObjStm` 不得带 `/Extends` → 否则 `PDF_INVALID`。
   每个签名：CMS（以及时间戳令牌）中 ≤ 32 个证书，RSA 模数 ≤ 8192 位，指数 ≤ 2^32−1，证书/TSTInfo 序列号 ≤ 160 位 → 否则
   `malformed_signature`（时间戳 → `timestamp_invalid`）。DSS：每个数组 ≤ 64 项，每项 ≤ 1 MiB，解码合计 ≤ 8 MiB，同一数组中
   重复引用的 stream 只读一次；每个 OCSP/CRL 在一次验证中只解析和验证一次。SignerInfo 的 SHA-1/MD5 签名算法（如

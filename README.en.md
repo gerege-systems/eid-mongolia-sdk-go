@@ -1012,7 +1012,7 @@ for _, s := range rep.Signatures {
   validity (at the timestamp's time), the RFC 3161 token (TSA chain, critical timeStamping EKU), every revision AFTER the signature only in a form
   permitted for eID's signature/LTV (anything else → `modified_after_signing`), the visible signature (APPEARANCE_SPEC
   §5), and LTV completeness (`ltv`).
-- Revocation (for certificates issued by eID's 04/05): online — the AIA OCSP, otherwise the CDP CRL (signed by the issuer); with no response
+- Revocation (for certificates issued by eID's 04/05): online — the AIA OCSP (an `unknown` answer counts as no answer), otherwise the CDP CRL (signed by the issuer); with no response
   or with `Offline: true`, the document's DSS. If neither → `revocation_unavailable` (indeterminate). Revoked after the
   timestamp → `revoked_after_signing` (still valid). Only the certificate's serial (OCSP) goes over the network, not the document.
 - Revocation evidence rules (v0.7.2): the OCSP is for THIS certificate (CertID = hash of the chain issuer's name/key +
@@ -1024,7 +1024,7 @@ for _, s := range rep.Signatures {
   has `cRLSign`; Issuing Distribution Point `onlyContainsUserCerts`/`onlyContainsCACerts` match the certificate type and
   a distributionPoint name matches the certificate's CDP; indirect CRLs and unknown critical (CRL or entry) extensions →
   not counted; delta CRLs, `onlySomeReasons` and a reasons-limited distribution point of the certificate's CDP → "revoked"
-  evidence only, never "good"; an object stream referenced by the xref with `/Extends` → `PDF_INVALID`. An OCSP response
+  evidence only, never "good"; a `/Type /ObjStm` stream referenced by the xref with `/Extends` → `PDF_INVALID`. An OCSP response
   is signed by the issuer itself or by its delegated responder: issued by that CA, `id-kp-OCSPSigning`,
   `id-pkix-ocsp-nocheck` (stricter than RFC 6960: a responder without nocheck is not used — eID's responders carry it;
   without other evidence the result is `revocation_unavailable`, never an error), valid at the response's producedAt. The
@@ -1042,8 +1042,8 @@ for _, s := range rep.Signatures {
   xref stream row width `/W` 0…8 bytes each and > 0 in total, `/Index` start + count ≤ 2^21 and ≤ 2^21 rows over all xref
   streams, xref/object streams with a single filter, decompressed xref + object streams ≤ 32 MiB together, object-stream
   member lookups — since corpus v16: Σ pairs² ≤ 2^25 and Σ (decoded bytes to reach each member + 32 × compressed bytes)
-  ≤ 2^33 and Σ pairs × max(decoded, compressed length) ≤ 3 GiB (a single object stream ≤ 5 792 members; a 1 500-page
-  tagged document chunked by 200 fits), no `/Extends` on object streams referenced by the xref → otherwise `PDF_INVALID`. Per signature: ≤ 32
+  ≤ 2^33 and Σ pairs × max(decoded, compressed length) ≤ 2^30 (a single object stream ≤ 5 792 members), no `/Extends` on
+  `/Type /ObjStm` streams referenced by the xref → otherwise `PDF_INVALID`. Per signature: ≤ 32
   certificates in the CMS (and in the timestamp token), RSA modulus ≤ 8192 bits, exponent ≤ 2^32−1, certificate/TSTInfo
   serial ≤ 160 bits → otherwise `malformed_signature` (the timestamp → `timestamp_invalid`). DSS: ≤ 64 items per array,
   ≤ 1 MiB each, ≤ 8 MiB decoded in total, a stream referenced twice in one array is read once; each OCSP/CRL is parsed and

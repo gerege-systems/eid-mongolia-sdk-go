@@ -1013,7 +1013,7 @@ for _, s := range rep.Signatures {
   хугацаа (цагийн тэмдгийн цагт), RFC 3161 токен (TSA гинж, critical timeStamping EKU), гарын үсгийн ДАРААХ revision бүр зөвхөн
   eID-ийн гарын үсэг/LTV-ийн зөвшөөрөгдсөн хэлбэр (бусад → `modified_after_signing`), харагдах гарын үсэг (APPEARANCE_SPEC
   §5), LTV-ийн бүрэн байдал (`ltv`).
-- Цуцлалт (eID-ийн 04/05-аас гарсан гэрчилгээнд): онлайн — AIA OCSP, эс бөгөөс CDP CRL (олгогчийн гарын үсэгтэй); хариугүй
+- Цуцлалт (eID-ийн 04/05-аас гарсан гэрчилгээнд): онлайн — AIA OCSP (`unknown` хариу — хариугүйтэй адил), эс бөгөөс CDP CRL (олгогчийн гарын үсэгтэй); хариугүй
   эсвэл `Offline: true` бол баримтын DSS. Аль нь ч үгүй → `revocation_unavailable` (indeterminate). Цагийн тэмдгээс хойш
   цуцлагдсан → `revoked_after_signing` (хүчинтэй хэвээр). Сүлжээгээр зөвхөн гэрчилгээний serial (OCSP) явна, баримт биш.
 - Цуцлалтын нотолгооны дүрэм (v0.7.2): OCSP нь ЭНЭ гэрчилгээнийх (CertID = гинжийн олгогчийн нэр/түлхүүрийн hash +
@@ -1025,7 +1025,7 @@ for _, s := range rep.Signatures {
   `cRLSign`-тэй; Issuing Distribution Point-ийн `onlyContainsUserCerts`/`onlyContainsCACerts` гэрчилгээний төрөлтэй,
   distributionPoint нэр гэрчилгээний CDP-тэй таарна; indirect CRL, үл мэдэх critical өргөтгөл (CRL эсвэл мөрийн) → тооцохгүй;
   delta CRL, `onlySomeReasons` ба гэрчилгээний CDP-ийн `reasons`-аар хязгаарлагдсан DP → зөвхөн «revoked» нотолгоо, «good»
-  биш; xref-ийн заасан object stream `/Extends`-тэй бол `PDF_INVALID`. OCSP-г олгогч өөрөө эсвэл түүний delegated responder
+  биш; xref-ийн заасан `/Type /ObjStm` stream `/Extends`-тэй бол `PDF_INVALID`. OCSP-г олгогч өөрөө эсвэл түүний delegated responder
   зурна: олгогчийн гаргасан, `id-kp-OCSPSigning`, `id-pkix-ocsp-nocheck`-тэй (RFC 6960-аас хатуу: nocheck-гүй responder-ийн
   хариуг ашиглахгүй — eID-ийн responder nocheck-тэй; бусад нотолгоо алга бол `revocation_unavailable`, алдаа биш), хариуны
   producedAt-д хүчинтэй. Цагийн тэмдгийн TSA-ийн гэрчилгээг ижил эх сурвалжаар (онлайн → DSS, genTime-д) шалгана:
@@ -1042,8 +1042,8 @@ for _, s := range rep.Signatures {
   `/W` элемент бүр 0…8 байт, нийлбэр > 0, `/Index`-ийн start + count ≤ 2^21, бүх xref stream-ийн мөр ≤ 2^21, xref/object
   stream ганц шүүлтүүртэй, задалсан xref + object stream нийт ≤ 32 MiB, object stream-ийн гишүүн хайлтын ажил (толгойн хос ×
   задалсан урт, нийлбэр)-ын оронд корпус v16-аас: Σ хос² ≤ 2^25 ба Σ (гишүүн бүрд хүрэх задалсан байт + 32 × шахсан байт)
-  ≤ 2^33, Σ хос × max(задалсан, шахсан урт) ≤ 3 GiB (ганц ObjStm ≤ 5 792 гишүүн; 200-аар хэсэглэсэн 1 500 хуудасны
-  tagged баримт багтана), xref-ийн заасан ObjStm `/Extends`-гүй → эс бөгөөс `PDF_INVALID`. Гарын үсэг бүрд: CMS-д (ба цагийн тэмдгийн токенд) ≤ 32
+  ≤ 2^33, Σ хос × max(задалсан, шахсан урт) ≤ 2^30 (ганц ObjStm ≤ 5 792 гишүүн), xref-ийн заасан `/Type /ObjStm`
+  `/Extends`-гүй → эс бөгөөс `PDF_INVALID`. Гарын үсэг бүрд: CMS-д (ба цагийн тэмдгийн токенд) ≤ 32
   гэрчилгээ, RSA модуль ≤ 8192 бит, илтгэгч ≤ 2^32−1, гэрчилгээ/TSTInfo-ийн serial ≤ 160 бит → эс бөгөөс
   `malformed_signature` (цагийн тэмдэг → `timestamp_invalid`). DSS: массив бүрд ≤ 64 мөр, тус бүр ≤ 1 MiB, нийт тайлсан
   ≤ 8 MiB, нэг массивт хоёр удаа заасан stream-ийг нэг удаа; OCSP/CRL бүрийг нэг шалгалтад нэг удаа задалж шалгана.

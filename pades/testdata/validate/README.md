@@ -132,8 +132,11 @@
   | `dss-tsa-revoked-before-cessation` | cessationOfOperation (5) at T (before genTime) | revoked at/before genTime → timestamp not trusted → `indeterminate` |
   | `dss-tsa-no-revocation` | TSA OCSP and 04 CRLs removed | TSA status undetermined → `revocation_unavailable` (timestamp still trusted) → `indeterminate` |
   | `dss-tsa-crl-only` | TSA OCSP removed, clean 04 CRL kept | TSA `good` via CRL → `valid` |
-  | `objstm-chunked-large` | tagged PDF (620 pages, 62 000 `/StructElem` P elements, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | v14/v15 work Σ pairs × length > 1 GiB (was `PDF_INVALID`); both v16 bounds hold → parsed, signature report |
-  | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 300 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | Σ pairs × max(n, c) > 3 GiB and decode work > 2^33 → `PDF_INVALID` |
+  | `dss-tsa-merge-ocsp-unspecified-crl-cessation` | TSA OCSP `revoked` T+3s with no reason + 04 CRL listing the TSA at T+3s with cessationOfOperation | merged evidence keeps the compromise-type (unspecified) reason → timestamp not trusted → `indeterminate` |
+  | `dss-tsa-merge-ocsp-cessation-crl-unspecified` | the reverse: OCSP cessationOfOperation + CRL entry without reasonCode | same → `indeterminate` |
+  | `online-ocsp-unknown` | `golden/output/quartz-pdf13.pdf`, online; the citizen's AIA OCSP answers `unknown` (`http/`), CDP CRL 404 | `unknown` is no answer: next source (CRL, then the document's DSS) → `valid` |
+  | `objstm-chunked-large` | tagged PDF (550 pages, 55 000 `/StructElem` P elements, structure tree, parent tree) with every dictionary in FlateDecode object streams of 200 members, xref stream; B-B citizen signature | Σ pairs × length at ~95 % of 2^30, the other two bounds hold → parsed, signature report (the largest chunked shape the pass bound admits) |
+  | `objstm-work-over-bound` | one FlateDecode ObjStm, 1 300 members all at the end of 6 720 000 bytes of data (blank gap), 512 KiB comment padding | Σ pairs × max(n, c) > 2^30 and decode work > 2^33 → `PDF_INVALID` |
   | `objstm-pair-reads-over-bound` | `objstm-many-members` shape with 5 793 members | Σ pairs² = 5793² > 2^25 → `PDF_INVALID` (5 792 is accepted) |
 
   Rules (Go `validate.CRLScopeOf`, `CRLRevokedIn`, `OCSPResponderOK`, `BenignTSARevocation`, `Validator.tsaRevocation`;
@@ -160,7 +163,9 @@
     with the same timeouts as for the signer.
   - **TSA revocation**: after the timestamp is trusted (chain, EKU, validity at genTime), the TSA certificate's status
     comes from the same source as the signer's (online OCSP/CRL → DSS), evaluated at genTime, for any issuer in the
-    trusted chain (not only 04/05). Revocation evidence carries a reason (OCSP revocationReason / CRL reasonCode; absent
+    trusted chain (not only 04/05). Online, an OCSP `unknown` answer is treated as no answer (next URL, then the CDP CRL,
+    then the DSS) for the signer, CA and TSA certificates alike; `revoked` from any source still wins. Revocation
+    evidence carries a reason (OCSP revocationReason / CRL reasonCode; absent
     → unspecified (0)); several revoked pieces of evidence merge to the earliest time and to a compromise-type reason if
     any has one. The timestamp **stays trusted** when the TSA certificate was revoked strictly after genTime with reason
     affiliationChanged (3), superseded (4) or cessationOfOperation (5) — a retired TSA (RFC 3161 §4, ETSI EN 319 102-1);
@@ -175,7 +180,11 @@
     each member); c = compressed length = min(direct `/Length`, rest of file) for FlateDecode, 0 for uncompressed. Reject
     when Σ pairs² > 2^25 (header tokenisation) **or** Σ (posSum + 32 × ⌊posSum / n⌋ × c) > 2^33 (decoding; the weight
     makes literal-heavy data, which decodes ~15× slower per byte than long matches, cost what it costs) **or**
-    Σ pairs × max(n, c) > 3 GiB (one pass in the Go SDK's per-operation work budget, `pdfwork.MaxStm` = 1.5 × this).
+    Σ pairs × max(n, c) > 2^30 (one pass in the Go SDK's per-operation work budget, unchanged from v14; `pdfwork.MaxStm`
+    = 1.5 GiB). Extraction resolves every object through a per-reader cache, so a pass is one lookup per member — the
+    work these bounds count — however many references point at a member (ports: never re-resolve a member per
+    reference). A 1 500-page tagged document chunked by 200 (150 000 elements, Σ pairs × length 2.78·10^9) is still
+    rejected — a known limit until the Go reader decodes an object stream once and indexes its members.
     Measured on the Go reader on GitHub's ubuntu runner (2026-12-01, no race): see the numbers in `nesting.go`. An
     xref-referenced `/Type /ObjStm` stream carrying `/Extends` → `PDF_INVALID` (the reader re-scans the whole chain on
     every lookup).
