@@ -6,13 +6,14 @@
   self-referencing `/Parent`; 100 000 dictionaries `/ByteRange 5 0 R` naming one large object in Prepare's signature
   scan and in ValidatePDF). Every reader the SDK builds over a document now goes through `pades/internal/pdfwork`: its
   reads are charged to one budget per SDK operation (Prepare, SuggestPlacement, Complete's DSS revision, ValidatePDF):
-  bytes read — reads are cut to 64 bytes so the charge follows what the lexer consumes — plus each object-stream
-  lookup's header (`MaxPlain` 64 MiB) and each lookup's whole decoded stream (`MaxStm` 512 MiB); past either,
-  `PDF_INVALID`. Measured on the CI runner: a hostile input driven to the plain limit takes 2.3 s, to the
-  object-stream limit 1.8 s (instead of hours); legitimate large inputs use at most 13 % / 7 % of the limits (9 MB
-  classic document with 9 000 pages, 1 500-page tagged document in object streams, a page with 5 000 `Tf` over fonts
-  in a 1 MiB object stream — `work_measure_test.go`). Behaviour change: a document whose one pass over every
-  object-stream member costs more than 512 MiB of decoding (CheckStructure allows up to 1 GiB) is refused. The container is recognised by its xref offset, so whitespace or comments before
+  bytes read — reads are cut to 64 bytes so the charge follows what the lexer consumes (`MaxPlain` 64 MiB) — and,
+  per object-stream member lookup, the container's whole decoded length, header included (`MaxStm` 1.5 GiB; the
+  lookup's encoded-data reads are not charged twice); past either, `PDF_INVALID`. MaxStm ≥ CheckStructure's 2^30
+  object-stream work, so a document it accepts fits a pass plus page walks: 200 members/stream × 36 000 objects and
+  100 × 72 000 sign (full visible Prepare: 4.9 s / 6.6 s, 55–56 % of MaxStm) and extract (4.8 s / 5.7 s). Measured on
+  the CI runner at the limits: 1-byte tokens 6.8 s, a 32 MiB-decoded member 14.7 s (instead of hours).
+  `checkObjStmGraph` (CheckStructure) also reads through a budget: re-reading every container's `/Extends` chain past
+  it is `ErrStructure`. The container is recognised by its xref offset, so whitespace or comments before
   `N G obj` do not evade the charge. Everything that touches objects repeatedly reads them through a per-reader cache
   (each indirect object resolved once): the page walk, page geometry, the verify-page scan, the content scan's font and
   XObject lookups, serialize, and the pades-level passes (signature scan, docId rules), which share one reader.

@@ -32,7 +32,9 @@ import (
 // length ≤ 2^30); Prepare adds page walks (pages × decoded length). MaxStm = 1.5 GiB keeps every document
 // CheckStructure accepts within one operation's budget for a pass plus walks over a minority of pages.
 //
-// Measured on the CI runner by TestWorkMeasureContract (numbers in the PR / changelog).
+// Measured on the CI runner (TestWorkMeasureContract / TestUpperEnd*Contract, run 46555320780): 1-byte tokens to
+// MaxPlain 6.8 s, a 32 MiB-decoded member looked up to MaxStm 14.7 s; documents at the upper end of CheckStructure
+// (200 members/stream × 36 000 objects, 100 × 72 000) through a full Prepare: 4.9 s / 6.6 s at 55–56 % of MaxStm.
 const (
 	MaxPlain = 64 << 20
 	MaxStm   = 3 << 29
