@@ -1,4 +1,4 @@
-# ValidatePDF conformance (pades-validate/1, corpus v16)
+# ValidatePDF conformance (pades-validate/1, corpus v17)
 
 Нэг багцыг **Go `pades.ValidatePDF`**, **TS `validatePdf`** (`@gerege-systems/eid-mongolia-sdk/validate`) ба CA-ийн
 `validate.ValidatePDF` (`/v3/validate/pdf`) ажиллуулж **ижил JSON тайлан** гаргана. Үнэний эх сурвалж = энэ хавтас
@@ -183,14 +183,38 @@
     each member); c = compressed length = min(direct `/Length`, rest of file) for FlateDecode, 0 for uncompressed. Reject
     when Σ pairs² > 2^25 (header tokenisation) **or** Σ (posSum + 32 × ⌊posSum / n⌋ × c) > 2^33 (decoding; the weight
     makes literal-heavy data, which decodes ~15× slower per byte than long matches, cost what it costs) **or**
-    Σ pairs × max(n, c) > 2^30 (one pass in the Go SDK's per-operation work budget, unchanged from v14; `pdfwork.MaxStm`
-    = 1.5 GiB). Extraction resolves every object through a per-reader cache, so a pass is one lookup per member — the
+    Σ pairs × max(n, c) > 2^30 (one pass of the pre-v0.1.5 Go reader, which re-inflated a container per member;
+    unchanged from v14 so that reports stay identical). Extraction resolves every object through a per-reader cache, so a pass is one lookup per member — the
     work these bounds count — however many references point at a member (ports: never re-resolve a member per
     reference). A 1 500-page tagged document chunked by 200 (150 000 elements, Σ pairs × length 2.78·10^9) is still
     rejected — a known limit until the Go reader decodes an object stream once and indexes its members.
     Measured on the Go reader on GitHub's ubuntu runner (2026-12-01, no race): see the numbers in `nesting.go`. An
     xref-referenced `/Type /ObjStm` stream carrying `/Extends` → `PDF_INVALID` (the reader re-scans the whole chain on
     every lookup).
+- **v17** (`manifest.version` = 17; references the PDF reader resolves inside itself, predictor and cross-reference
+  parameters, many references to one member; every earlier report and input unchanged; every new case offline and
+  unsigned). Inputs are deterministic (no keys, no time), written by the Go generator `v17Inputs`
+  (`pades/validate_v17_test.go`; `-update` writes a missing file). Object streams below are `/Type /ObjStm`, the xref
+  stream is `/W [1 4 2]` FlateDecode unless stated.
+
+  | case | input | what a port must do |
+  |---|---|---|
+  | `objstm-length-self` | ObjStm 3 (uncompressed) `/Length 4 0 R`, object 4 = member 0 of 3; the Catalog's `/Pages` = member 1 of 3 | a container whose dictionary references (at any depth) an object stored in an object stream → `PDF_INVALID` (v16 rule; the reader would resolve the container to read the container) |
+  | `objstm-filter-self` | ObjStm 3 `/Filter 4 0 R`, 4 = member 0 of 3 (`/FlateDecode`) | same → `PDF_INVALID` |
+  | `objstm-decodeparms-self` | ObjStm 3 `/Filter /FlateDecode /DecodeParms 4 0 R`, 4 = member 0 of 3 (`<< /Predictor 1 >>`) | same → `PDF_INVALID` |
+  | `objstm-container-in-itself` | the xref lists object 3 — the ObjStm itself — as member 0 of stream 3 | a container that is itself an object-stream member → `PDF_INVALID` |
+  | `objstm-mutual-length` | ObjStm 3 `/Length 6 0 R` (member of 5), ObjStm 5 `/Length 4 0 R` (member of 3) | → `PDF_INVALID` (no reader may follow the cycle) |
+  | `xref-predictor-truncated` | xref stream `/DecodeParms << /Predictor 12 /Columns 7 >>` (PNG Up rows), the inflated data 11 bytes short (the last row and 3 bytes of the one before) | a cross-reference stream with fewer complete predictor rows than its `/Index` / `/Size` entries is unreadable → `PDF_INVALID` (never: missing rows read as free entries) |
+  | `xref-predictor-bad-tag` | the same rows, the second row's PNG filter type 5 | a row filter type other than 2 (Up) is unreadable → `PDF_INVALID` |
+  | `stream-columns-zero-bomb` | page image XObject `/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 0 >>` over 64 MiB of zeros (~64 KiB compressed) | v16 pre-check rule: `/Columns` must be 1…2^20 for any stream → `PDF_INVALID` (a predictor with 0 columns consumes input and produces nothing) |
+  | `xref-w-zero-small` | xref stream `/W [0 0 0] /Index [0 3]` | `/W` sum 0 → `PDF_INVALID` whatever the row count |
+  | `xref-index-total-over` | `/W [1 4 2] /Index [0 1048576 0 1048576 0 1]` | every pair within 2^21, total rows 2^21 + 1 > 2^21 → `PDF_INVALID` |
+  | `xref-object-2-23` | `/W [1 4 2] /Index [0 3 8388608 1]` | object number 2^23 (start > 2^21) → `PDF_INVALID` |
+  | `objstm-many-refs-one-member` | FlateDecode ObjStm 3: member 4 = a 4 MiB string, member 7 = `/Pages`; 20 000 dictionaries (all in `/AcroForm /Fields`) whose `/FT /A /Subtype /Contents` all reference 4 | parsed (one pass, one lookup per member — never one per reference), no signature → `PDF_NO_SIGNATURE` |
+
+  Go: the PDF reader (gerege-systems/pdf v0.1.5) guards reference cycles and bounds predictor parameters itself, and
+  the SDK's work limit is the reader's own budget (`pdf.Budget`: 64 MiB parsed/read, 1.5 GiB decoded per operation)
+  — the cases above are decided by the pre-check or the reader before any budget is reached.
 - CA-д `session_id`, `doc_id`, `on_behalf_of_*`, `stamp_lookup` (бүртгэлээс), `key_medium` (бүртгэлээс) нэмэгдэж болно;
   харьцуулахдаа эдгээрийг хасна. `certificate_level` нь SDK-д (CA-д нэмэх санал).
 

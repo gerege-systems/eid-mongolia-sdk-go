@@ -1,6 +1,6 @@
 {
   "comment": "ValidatePDF conformance — ТЕСТИЙН PKI (golden/pki). Go pades.ValidatePDF, TS validatePdf, CA validate.ValidatePDF ижил тайлан (JSON) гаргана. roots/issuers = PEM, time = шалгах цаг; online тохиолдлын HTTP хариу = http/ (key: METHOD URL sha256(body)[:8] hex), жагсаалтад байхгүй хүсэлт → 404.",
-  "version": 16,
+  "version": 17,
   "time": "2026-10-14T04:00:30Z",
   "roots": [
     "golden/pki/root.pem"
@@ -7149,6 +7149,102 @@
       "offline": true,
       "expect": {
         "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "objstm-length-self",
+      "input": "validate/input/objstm-length-self.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "objstm-filter-self",
+      "input": "validate/input/objstm-filter-self.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "objstm-decodeparms-self",
+      "input": "validate/input/objstm-decodeparms-self.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "objstm-container-in-itself",
+      "input": "validate/input/objstm-container-in-itself.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "objstm-mutual-length",
+      "input": "validate/input/objstm-mutual-length.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "xref-predictor-truncated",
+      "input": "validate/input/xref-predictor-truncated.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "xref-predictor-bad-tag",
+      "input": "validate/input/xref-predictor-bad-tag.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "stream-columns-zero-bomb",
+      "input": "validate/input/stream-columns-zero-bomb.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "xref-w-zero-small",
+      "input": "validate/input/xref-w-zero-small.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "xref-index-total-over",
+      "input": "validate/input/xref-index-total-over.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "xref-object-2-23",
+      "input": "validate/input/xref-object-2-23.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_INVALID"
+      }
+    },
+    {
+      "name": "objstm-many-refs-one-member",
+      "input": "validate/input/objstm-many-refs-one-member.pdf",
+      "offline": true,
+      "expect": {
+        "error": "PDF_NO_SIGNATURE"
       }
     }
   ]
