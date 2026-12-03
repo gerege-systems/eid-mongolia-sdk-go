@@ -8,6 +8,8 @@ import (
 	"strconv"
 
 	"github.com/gerege-systems/pdf"
+
+	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
 // Occupancy scanner — PLACEMENT_SPEC.md §2–§4. A pure function of the page objects: it never renders, never loads a
@@ -644,6 +646,7 @@ func (s *occScanner) stream(v pdf.Value) ([]byte, error) {
 	defer rd.Close()
 	left := occMaxBytes - s.bytes
 	b, err := io.ReadAll(io.LimitReader(rd, int64(left)+1))
+	pdfwork.CheckRead(err) // the work limit ends the operation, not just this scan
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errUnscannable, err)
 	}

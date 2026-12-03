@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,11 @@ func TestWorkMeasureContract(t *testing.T) {
 		legit := strings.HasPrefix(name, "legit")
 		b := pdfwork.NewBudget()
 		defer func() {
-			if legit && (b.Plain > b.PlainMax/4 || b.Stm > b.StmMax/4) {
-				t.Errorf("%s: less than 4× headroom (plain %d, stm %d)", name, b.Plain, b.Stm)
+			if legit && (b.Read() > b.MaxRead/4 || b.Decoded() > b.MaxDecoded/4) {
+				t.Errorf("%s: less than 4× headroom (read %d, decoded %d)", name, b.Read(), b.Decoded())
+			}
+			if strings.Contains(name, " to the ") && !pdfwork.Exceeded(b) { // a loop that only a limit ends
+				t.Errorf("%s: ended inside the budget (read %d, decoded %d)", name, b.Read(), b.Decoded())
 			}
 		}()
 		start := time.Now()
@@ -33,9 +37,9 @@ func TestWorkMeasureContract(t *testing.T) {
 			}()
 			return f(b)
 		}()
-		t.Logf("MEASURE %s: %v, plain %d B (%.1f%% of %d), stm %d B (%.1f%% of %d), err %v", name,
-			time.Since(start).Round(time.Millisecond), b.Plain, 100*float64(b.Plain)/float64(b.PlainMax), b.PlainMax,
-			b.Stm, 100*float64(b.Stm)/float64(b.StmMax), b.StmMax, err)
+		t.Logf("MEASURE %s: %v, read %d B (%.1f%% of %d), decoded %d B (%.1f%% of %d), err %v", name,
+			time.Since(start).Round(time.Millisecond), b.Read(), 100*float64(b.Read())/float64(b.MaxRead), b.MaxRead,
+			b.Decoded(), 100*float64(b.Decoded())/float64(b.MaxDecoded), b.MaxDecoded, err)
 	}
 	suggest := func(doc []byte, page int) func(b *pdfwork.Budget) error {
 		return func(b *pdfwork.Budget) error {
@@ -66,9 +70,9 @@ func TestWorkMeasureContract(t *testing.T) {
 	large := largeClassicPDF(9_000)
 	measure(fmt.Sprintf("legit: %d-byte classic document, 9 000 pages with content, full pass + walk", len(large)), pass(large, 0))
 
-	// Hostile, plain limit: a 4 MiB array of 1-byte tokens re-read through the library (no cache) until the limit.
+	// Hostile, read limit: a 4 MiB array of 1-byte tokens re-read through the library (no cache) until the limit.
 	tokens := pageTreePDF("<< /Type /Pages /Kids [] /Count 0 >>", "["+strings.Repeat("0 ", 2<<20)+"]")
-	measure("hostile: 4 MiB of 1-byte tokens re-parsed to the plain limit", func(b *pdfwork.Budget) error {
+	measure("hostile: 4 MiB of 1-byte tokens re-parsed to the read limit", func(b *pdfwork.Budget) error {
 		r, err := pdfwork.Open(tokens, b)
 		if err != nil {
 			return err
@@ -79,9 +83,10 @@ func TestWorkMeasureContract(t *testing.T) {
 			r.Resolve(p, p)
 		}
 	})
-	// Hostile, object-stream limit: a member of a 32 MiB decoded stream looked up through the library until the limit.
+	// Hostile: a 32 MiB member of an object stream looked up through the library (no SDK cache) until the limit — the
+	// stream is decoded once (kept by the library), every lookup parses the member (read limit).
 	big := objStmTreePDF("<< /Type /Pages /Kids [] /Pad (" + strings.Repeat("x", 32<<20) + ") >>")
-	measure("hostile: 32 MiB decoded object stream looked up to the stm limit", func(b *pdfwork.Budget) error {
+	measure("hostile: 32 MiB object-stream member looked up to the limit", func(b *pdfwork.Budget) error {
 		r, err := pdfwork.Open(big, b)
 		if err != nil {
 			return err
@@ -124,6 +129,26 @@ func TestWorkMeasureContract(t *testing.T) {
 			r.Resolve(p, p)
 		}
 	})
+	// Hostile, decoded limit: a form of 64 MiB of zeros (~64 KiB FlateDecode, the densest zlib) read again and again;
+	// every read inflates it (decoded) and reads its encoded bytes (read).
+	zeros := objectsPDF(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [] /Count 0 >>",
+		3: fxFlate("/Type /XObject /Subtype /Form /BBox [0 0 1 1] ", strings.Repeat("\x00", 64<<20)),
+	}, nil)
+	measure("hostile: 64 MiB-of-zeros form inflated to the decoded limit", readStreamLoop(zeros, 3))
+	// Hostile, the slowest inflate per decoded byte: literal-heavy data (8-letter alphabet, ~2.3:1) read again and again.
+	lit := make([]byte, 8<<20)
+	for i, x := 0, uint32(1); i < len(lit); i++ {
+		x = x*1664525 + 1013904223
+		lit[i] = "abcdefgh"[x>>29]
+	}
+	literal := objectsPDF(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [] /Count 0 >>",
+		3: fxFlate("/Type /XObject /Subtype /Form /BBox [0 0 1 1] ", string(lit)),
+	}, nil)
+	measure(fmt.Sprintf("hostile: 8 MiB literal-heavy form (%d B) inflated to the limit", len(literal)), readStreamLoop(literal, 3))
 	// Hostile, object-stream limit with a token-dense header: 300 000 header pairs, the member last.
 	var head strings.Builder
 	for i := range 300_000 {
@@ -141,6 +166,26 @@ func TestWorkMeasureContract(t *testing.T) {
 			r.Resolve(p, p)
 		}
 	})
+}
+
+// readStreamLoop — reads object id's stream through the library until a work limit stops it.
+func readStreamLoop(doc []byte, id int) func(b *pdfwork.Budget) error {
+	return func(b *pdfwork.Budget) error {
+		r, err := pdfwork.Open(doc, b)
+		if err != nil {
+			return err
+		}
+		xs := r.Xref()
+		p := xs[id].Ptr()
+		for {
+			rd := r.Resolve(p, p).Reader()
+			_, err := io.Copy(io.Discard, rd)
+			_ = rd.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // largeClassicPDF — n pages, each with its own ~800-byte content stream, one shared font (classic xref).

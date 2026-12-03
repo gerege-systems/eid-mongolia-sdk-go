@@ -71,7 +71,7 @@ func SuggestPlacement(doc []byte, a Appearance) (Suggestion, error) {
 			verifyURI = pageVerifyURL + id
 		}
 	}
-	if budget.Exceeded() {
+	if pdfwork.Exceeded(budget) {
 		return Suggestion{}, newErr(CodePDFInvalid, "PDF задлах ажлын хязгаар хэтэрлээ", nil)
 	}
 	w, h := core.Round100(a.Width), core.Round100(a.Height)

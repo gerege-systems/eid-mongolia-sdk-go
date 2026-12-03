@@ -250,6 +250,11 @@ func extractWithBudget(doc []byte, p profile, b *pdfwork.Budget) (sigs []RawSign
 			s.LaterSignaturesOnly, s.LaterSignatures, s.LaterVisible = later.SignaturesOnly, later.Signatures, later.Visible
 		}
 	}
+	// A stream read that hit the work limit returns it as an error; every such read re-panics (pdfwork.CheckRead), and
+	// this catches one a lenient step ignored: past the limit the extraction is incomplete.
+	if pdfwork.Exceeded(b) {
+		return nil, ErrNotPDF
+	}
 	if CorpusHook != nil {
 		m := make(map[int]SigMeta, len(metas))
 		for k, v := range metas {
@@ -713,6 +718,7 @@ func extractDSS(c *pdfwork.Cache, g *pdfwork.StreamGuard, dss pdf.Value) *RawDSS
 				seen[id] = true
 			}
 			b, err := io.ReadAll(io.LimitReader(e.Reader(), maxDSSStream+1))
+			pdfwork.CheckRead(err) // the work limit is not an unreadable entry: Extract fails (PDF_INVALID)
 			if err != nil || len(b) > maxDSSStream || total+len(b) > maxDSSTotal {
 				continue
 			}

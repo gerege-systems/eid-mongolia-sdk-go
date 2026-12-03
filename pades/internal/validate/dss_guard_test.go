@@ -118,21 +118,23 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 			map[int]string{8: "<< /Predictor 2 0 R >>"}},
 		{"/DecodeParms /JBIG2Globals → member", "/Length %d /Filter /FlateDecode /DecodeParms << /JBIG2Globals 2 0 R >>", nil},
 	} {
-		// 4 MiB гишүүн: кэшгүй 192+ хайлт ≥ 768 MiB > MaxStm/4 — ажлын тоолуур хамгаалалтыг ялгана.
+		// 4 MiB гишүүн: stream бүрийн уншилт гишүүнийг дахин задлан шинжилнэ (192+ × 4 MiB ≥ 768 MiB > MaxRead/4) — ажлын
+		// тоолуур хамгаалалтыг ялгана.
 		hostile := guardHostile(t, c.hdr, c.extra, 4<<20)
 		b := pdfwork.NewBudget()
 		start := time.Now()
 		sigs, err := extractWithBudget(hostile, profileOwnSigner, b)
 		d := time.Since(start)
-		t.Logf("%s: guarded Extract %v, stm %d B (%.1f%% of MaxStm), err %v", c.name, d, b.Stm, 100*float64(b.Stm)/float64(b.StmMax), err)
+		t.Logf("%s: guarded Extract %v, read %d B (%.1f%% of MaxRead), decoded %d B, err %v", c.name, d, b.Read(),
+			100*float64(b.Read())/float64(b.MaxRead), b.Decoded(), err)
 		if err != nil || len(sigs) != 1 || sigs[0].DSS == nil {
 			t.Fatalf("%s: Extract: %v (%d)", c.name, err, len(sigs))
 		}
 		if n := len(sigs[0].DSS.Certs) + len(sigs[0].DSS.OCSPs) + len(sigs[0].DSS.CRLs); n != 0 {
 			t.Errorf("%s: %d DSS streams read; want 0", c.name, n)
 		}
-		if b.Stm > b.StmMax/4 {
-			t.Errorf("%s: stm %d B > MaxStm/4 — the stream header is still dereferenced", c.name, b.Stm)
+		if b.Read() > b.MaxRead/4 {
+			t.Errorf("%s: read %d B > MaxRead/4 — the stream header is still dereferenced", c.name, b.Read())
 		}
 		if !raceEnabled && d > 10*time.Second {
 			t.Errorf("%s: Extract %v > 10 s", c.name, d)
@@ -167,8 +169,8 @@ func TestExtractDSSStreamHeaderGuardContract(t *testing.T) {
 		b := pdfwork.NewBudget()
 		gstart := time.Now()
 		_, gerr := extractWithBudget(hostile, profileOwnSigner, b)
-		t.Logf("22 MiB, /Length → member: guarded Extract %v, stm %.1f%% of MaxStm, err %v", time.Since(gstart),
-			100*float64(b.Stm)/float64(b.StmMax), gerr)
+		t.Logf("22 MiB, /Length → member: guarded Extract %v, read %.1f%% of MaxRead, err %v", time.Since(gstart),
+			100*float64(b.Read())/float64(b.MaxRead), gerr)
 		start, n := time.Now(), 0
 		func() {
 			defer func() { _ = recover() }()
@@ -282,8 +284,8 @@ func TestCheckStructureXrefPredictorColumns(t *testing.T) {
 }
 
 // untypedContainerPDF — xref stream баримт: объект 5 нь stream 9-ийн гишүүн гэж xref-д заасан; stream 9-д /Type алга
-// (эсвэл typ), /Filter /FlateDecode /DecodeParms parms. Уншигч /Type-ийг шалгахаас өмнө pdfwork measure агуулагчийг
-// задалж болох байсан — predictor-ийн /Columns 10^11 нь out-of-memory.
+// (эсвэл typ), /Filter /FlateDecode /DecodeParms parms. Уншигч /Type-ийг шалгахаас өмнө (v0.1.4 үеийн pdfwork-ийн
+// хэмжигч) агуулагчийг задалж болох байсан — predictor-ийн /Columns 10^11 нь out-of-memory.
 func untypedContainerPDF(typ, parms string) []byte {
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.7\n")
@@ -342,8 +344,8 @@ func TestCheckStructureStreamPredictorColumns(t *testing.T) {
 			}
 		}
 	}
-	// pdfwork measure: /Type-гүй агуулагчийг задлахгүй (хамгаалалтын хоёр дахь давхарга; уншигч өөрөө гишүүн хайхдаа
-	// /Type-ийг шалгаж panic хийнэ — задлалт огт болохгүй).
+	// /Type-гүй агуулагчийг задлахгүй: уншигч гишүүн хайхдаа /Type-ийг задлахаас өмнө шалгаж panic хийнэ (predictor-ийн
+	// буфер хуваарилагдахгүй) — xref-ийн уншилтаас хойш задалсан байт нэмэгдэхгүй.
 	for _, doc := range [][]byte{
 		untypedContainerPDF("", fmt.Sprintf("<< /Predictor 12 /Columns %d >>", maxStreamColumns)),
 	} {
@@ -352,12 +354,13 @@ func TestCheckStructureStreamPredictorColumns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		before := b.Decoded()
 		func() {
 			defer func() { _ = recover() }()
 			resolveEntry(r, 5)
 		}()
-		if b.Stm != 0 {
-			t.Errorf("measure decoded a container it must refuse: stm %d", b.Stm)
+		if b.Decoded() != before {
+			t.Errorf("the lookup decoded a container without /Type /ObjStm: decoded %d → %d", before, b.Decoded())
 		}
 	}
 }

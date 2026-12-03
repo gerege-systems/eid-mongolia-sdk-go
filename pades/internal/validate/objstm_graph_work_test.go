@@ -59,12 +59,12 @@ func TestCheckStructureExtendsChainWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := b.Plain
+	before := b.Read()
 	for range 10 {
 		resolveEntry(r, 2)
 	}
-	if b.Plain-before < 10*pad {
-		t.Fatalf("10 re-reads of a %d-byte dictionary charged %d", pad, b.Plain-before)
+	if b.Read()-before < 10*pad {
+		t.Fatalf("10 re-reads of a %d-byte dictionary charged %d", pad, b.Read()-before)
 	}
 	done := make(chan error, 1)
 	go func() { done <- CheckStructure(doc) }()
@@ -98,9 +98,9 @@ func TestUpperEndObjStmContract(t *testing.T) {
 		b := pdfwork.NewBudget()
 		start := time.Now()
 		_, err := extractWithBudget(doc, profileOwnSigner, b)
-		t.Logf("MEASURE extract %s (%d B): %v, plain %d B (%.0f%%), stm %d B (%.0f%%), err %v", c.name, len(doc),
-			time.Since(start).Round(time.Millisecond), b.Plain, 100*float64(b.Plain)/float64(b.PlainMax), b.Stm,
-			100*float64(b.Stm)/float64(b.StmMax), err)
+		t.Logf("MEASURE extract %s (%d B): %v, read %d B (%.0f%%), decoded %d B (%.0f%%), err %v", c.name, len(doc),
+			time.Since(start).Round(time.Millisecond), b.Read(), 100*float64(b.Read())/float64(b.MaxRead), b.Decoded(),
+			100*float64(b.Decoded())/float64(b.MaxDecoded), err)
 		if !errors.Is(err, ErrNoSignature) {
 			t.Errorf("%s: extract %v, want ErrNoSignature (the whole pass done)", c.name, err)
 		}
