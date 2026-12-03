@@ -24,7 +24,7 @@ const (
 	CodeSelfValidationFailed     = "SELF_VALIDATION_FAILED"
 	CodePlaceholderOverflow      = "PLACEHOLDER_OVERFLOW"
 	CodeStateInvalid             = "STATE_INVALID"
-	// CodePDFNoSignature — ValidatePDF: баримтад цахим гарын үсэг алга (CA /v3/validate/pdf "no_signature").
+	// CodePDFNoSignature — ValidatePDF: баримтад цахим гарын үсэг алга.
 	CodePDFNoSignature = "PDF_NO_SIGNATURE"
 )
 
