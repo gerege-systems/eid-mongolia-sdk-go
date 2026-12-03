@@ -33,10 +33,16 @@ import (
 // per decoded byte (literal-heavy data, ~2.3:1, ~180 MB/s on the CI runner) stops at the read limit after ~150 MB.
 //
 // MaxObjStmCache — decoded object-stream bytes one reader keeps (pdf.Options.MaxObjStmCache; the library's default is
-// 8 MiB). A stream that does not fit is decoded again on every member lookup and charged again. Every document
-// validate.CheckStructure accepts has at most 32 MiB of decoded FlateDecode object streams (maxObjStmBytes) plus
-// uncompressed ones inside the ≤ 10 MiB document, so with 48 MiB every lookup in an accepted document is served from
-// the decoded copy (linear work).
+// 8 MiB). The library charges an entry its data plus 8 bytes per decoded chunk and 32 bytes per header pair; a stream
+// that does not fit is decoded again on every member lookup and charged again (fail closed: the budget, not the
+// cache, bounds the work). validate.CheckStructure caps decoded FlateDecode object streams at 32 MiB in all
+// (maxObjStmBytes) and the document at 10 MiB, so 48 MiB keeps every object stream of documents real writers produce
+// (a few hundred members per stream); only a document with on the order of a million header pairs can overflow it.
+//
+// Read per operation, for a document CheckStructure accepts: one reader's pass parses each object once — the file's
+// objects (≤ the document), the decoded object streams' members (≤ 32 MiB + uncompressed streams in the document) —
+// and reads each stream's encoded bytes once (≤ the document): within MaxRead for one pass even at those bounds.
+// Operations with several readers (Prepare) walk pages, not every member, in all but the first.
 const (
 	MaxRead        = 64 << 20
 	MaxDecoded     = 3 << 29

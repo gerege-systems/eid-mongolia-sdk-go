@@ -12,6 +12,11 @@
     like the old `*pdfwork.LimitError`, and `Extract` fails (`PDF_INVALID`) when the budget was exceeded anywhere.
   - Unchanged: `CheckStructure`'s bounds (corpus reports are identical), the per-reader object `Cache`, `StreamGuard`'s
     rules (which DSS / stamp streams are read), the limits' values, the verify-page scan limit.
+  - Edges that move: work is now linear, so a document `CheckStructure` accepts whose Prepare/SuggestPlacement page
+    walks over large object streams passed the old 1.5 GiB object-stream charge (pages × decoded stream) now succeeds;
+    `StreamGuard`'s 4 KiB bound on a padded indirect `/Length` object is measured in exact bytes instead of 64-byte
+    reads (a few dozen bytes of difference, hostile shapes only); a 1-byte object is charged its parse, not 64 bytes —
+    the contract workflow measures re-resolving one until the read limit.
 - **Why:** the external meter only approximated the library's work (it charged an object-stream lookup the whole
   decoded container even after v0.1.5 stopped re-inflating it, and needed reflection on unexported fields); the
   library now counts what it really does.

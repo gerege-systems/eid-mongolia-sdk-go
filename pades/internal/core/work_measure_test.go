@@ -83,6 +83,17 @@ func TestWorkMeasureContract(t *testing.T) {
 			r.Resolve(p, p)
 		}
 	})
+	// Hostile, per-lookup overhead: a 1-byte object (and a 1-byte object-stream member) re-resolved through the library
+	// until the read limit — every lookup is charged only what it parses (the pre-v0.1.5 meter charged ≥ 64 bytes), so
+	// this is the most lookups one operation can make.
+	tiny := objectsPDF(map[int]string{1: "<< /Type /Catalog /Pages 2 0 R >>", 2: "<< /Type /Pages /Kids [] /Count 0 >>", 3: "0"}, nil)
+	measure("hostile: 1-byte object re-resolved to the read limit", resolveLoop(tiny, 3))
+	tinyMember := objectsPDF(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [] /Count 0 >>",
+		4: fxFlate("/Type /ObjStm /N 1 /First 4 ", "3 0 0"),
+	}, map[int]int{3: 4})
+	measure("hostile: 1-byte object-stream member re-resolved to the read limit", resolveLoop(tinyMember, 3))
 	// Hostile: a 32 MiB member of an object stream looked up through the library (no SDK cache) until the limit — the
 	// stream is decoded once (kept by the library), every lookup parses the member (read limit).
 	big := objStmTreePDF("<< /Type /Pages /Kids [] /Pad (" + strings.Repeat("x", 32<<20) + ") >>")
@@ -166,6 +177,21 @@ func TestWorkMeasureContract(t *testing.T) {
 			r.Resolve(p, p)
 		}
 	})
+}
+
+// resolveLoop — resolves object id through the library (no SDK cache) until a work limit stops it.
+func resolveLoop(doc []byte, id int) func(b *pdfwork.Budget) error {
+	return func(b *pdfwork.Budget) error {
+		r, err := pdfwork.Open(doc, b)
+		if err != nil {
+			return err
+		}
+		xs := r.Xref()
+		p := xs[id].Ptr()
+		for {
+			r.Resolve(p, p)
+		}
+	}
 }
 
 // readStreamLoop — reads object id's stream through the library until a work limit stops it.

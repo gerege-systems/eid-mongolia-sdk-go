@@ -107,8 +107,9 @@ func TestCheckObjStmIDsBudgetFailsClosed(t *testing.T) {
 	if err := checkObjStmIDsWith(doc, pdfwork.NewBudget()); err != nil {
 		t.Fatalf("default budget: %v", err)
 	}
-	// What opening the reader costs: the check's own reads (containers, headers) then exceed the budget (the library's
-	// *pdf.BudgetError, panicked by a lookup or returned by the header's stream read).
+	// A read budget of what opening the reader costs: it is exhausted while opening (the library charges a whole 4 KiB
+	// load before refunding) or by the check's own reads (containers, headers) — either way the library's
+	// *pdf.BudgetError, which the check must turn into ErrStructure, never "accepted".
 	b0 := pdfwork.NewBudget()
 	if _, err := pdfwork.Open(doc, b0); err != nil {
 		t.Fatal(err)
