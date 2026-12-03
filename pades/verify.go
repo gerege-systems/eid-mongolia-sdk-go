@@ -195,7 +195,8 @@ func readStamp(r *pdf.Reader, c *pdfwork.Cache, b *pdfwork.Budget, widget, sig a
 	if pdfwork.NewStreamGuard(r, b).Unsafe(n) {
 		panic("дардасны stream-ийн толгойг аюулгүй уншиж чадахгүй")
 	}
-	head, _ := io.ReadAll(io.LimitReader(n.Reader(), stampMarkerMax))
+	head, err := io.ReadAll(io.LimitReader(n.Reader(), stampMarkerMax))
+	pdfwork.CheckRead(err) // the work limit ends the step; any other read error leaves head as read
 	if sm := stampMarkerRe.FindSubmatch(head); sm != nil && string(sm[2]) == strconv.Itoa(rev) {
 		return string(sm[1]), end
 	}

@@ -311,8 +311,8 @@ func TestExtractLookupsCached(t *testing.T) {
 		start := time.Now()
 		_, err := extractWithBudget(c.doc, profileOwnSigner, b)
 		d := time.Since(start)
-		t.Logf("%s (%d B): Extract %v, stm %d B (%.1f%% of MaxStm), err %v", c.name, len(c.doc), d, b.Stm,
-			100*float64(b.Stm)/float64(b.StmMax), err)
+		t.Logf("%s (%d B): Extract %v, read %d B (%.1f%% of MaxRead), decoded %d B, err %v", c.name, len(c.doc), d,
+			b.Read(), 100*float64(b.Read())/float64(b.MaxRead), b.Decoded(), err)
 		if !errors.Is(err, ErrNoSignature) || d > 15*time.Second {
 			t.Errorf("%s: %v (%v)", c.name, err, d)
 		}

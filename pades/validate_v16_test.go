@@ -495,9 +495,9 @@ func zdeflate(b []byte) []byte {
 
 // TestObjStmWorkRealisticLarge — ХЯЗГААР (known limit): 10 MiB-д багтах, хууль ёсны бичигчийн хэлбэртэй том tagged баримт
 // (1500 хуудас, 150k P элемент, ObjStm бүр 200 гишүүн, 3.3 MB) нэг дамжлагын хил (Σ хос × max(n, c) = 2.78·10^9 > 2^30)-ээс
-// хэтэрч PDF_INVALID хэвээр. Бусад хоёр хилд багтана. Хил (ба pdfwork.MaxStm 1.5 GiB) зөвхөн gerege-systems/pdf-д
-// задалсан object stream-ийн кэш + гишүүний индекс орсны дараа өсөж болно (одоо гишүүн бүрд stream-ийг дахин задалдаг:
-// нэмсэн хил бүр хүсэлт бүрийн хамгийн муу хугацааг шууд өсгөнө — corpus v16-ийн хоёр дахь review). Хэмжилтийг хадгална.
+// хэтэрч PDF_INVALID хэвээр. Бусад хоёр хилд багтана. gerege-systems/pdf v0.1.5 нь object stream-ийг кэшлэж гишүүдийг
+// индекслэдэг (pdfwork.MaxObjStmCache) тул хилийг өсгөх боломжтой болсон, гэхдээ энэ нь бүх порт дахь тайланг өөрчлөх тул
+// корпусын шинэ хувилбарын шийдвэр (v17 хилийг өөрчлөөгүй). Хэмжилтийг хадгална.
 func TestObjStmWorkRealisticLarge(t *testing.T) {
 	doc, st := vTaggedPDF(150000, 200)
 	t.Logf("tagged: %d bytes, ObjStm %+v", len(doc), st)

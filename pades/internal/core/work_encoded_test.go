@@ -66,8 +66,10 @@ func zstream(dict string, z []byte) string {
 	return fmt.Sprintf("<< %s/Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream", dict, len(z), z)
 }
 
-// Shape B: an object stream whose encoded input (2 MiB of empty stored blocks) is far larger than its output — each
-// lookup is charged the input it inflates, not the small decoded length.
+// Shape B: an object stream whose encoded input (2 MiB of empty stored blocks) is far larger than its output. The
+// input is charged as read when the stream is decoded — once: the library keeps the decoded stream, so ten lookups add
+// ten small parses (the pre-v0.1.5 meter charged every lookup the whole input, because the library inflated it again).
+// A read budget below the input refuses the first lookup.
 func TestWorkObjStmEncodedLargerThanDecoded(t *testing.T) {
 	const pad = 2 << 20
 	data := "2 0 << /Type /Pages /Kids [] /Count 0 >>"
@@ -84,13 +86,11 @@ func TestWorkObjStmEncodedLargerThanDecoded(t *testing.T) {
 			t.Fatalf("member not read: %v", v)
 		}
 	}
-	if b.Stm < 11*pad || b.Plain > pad+1<<20 {
-		t.Errorf("10 lookups + measurement: stm %d (want ≥ %d), plain %d", b.Stm, 11*pad, b.Plain)
+	if b.Read() < pad || b.Read() > pad+64<<10 || b.Decoded() > 4<<10 {
+		t.Errorf("10 lookups: read %d (want the input once, %d…%d), decoded %d", b.Read(), pad, pad+64<<10, b.Decoded())
 	}
-	// A pass that looks a member up through the library past the stream budget is refused.
-	small := &pdfwork.Budget{PlainMax: pdfwork.MaxPlain, StmMax: 5 * pad}
-	if _, err := pageCount(openWork(t, doc, small)); err != nil {
-		t.Fatalf("one lookup: %v", err)
+	if _, err := pageCount(openWork(t, doc, limits(pad+64<<10, pdfwork.MaxDecoded))); err != nil {
+		t.Fatalf("walk within the input once: %v", err)
 	}
 	err := func() (err error) {
 		defer func() {
@@ -98,21 +98,19 @@ func TestWorkObjStmEncodedLargerThanDecoded(t *testing.T) {
 				err = fmt.Errorf("%w: %v", ErrPDF, r)
 			}
 		}()
-		inc := openWork(t, doc, small)
-		for range 10 {
-			inc.rdr.Resolve(p, p)
-		}
+		inc := openWork(t, doc, limits(pad/2, pdfwork.MaxDecoded))
+		inc.rdr.Resolve(p, p)
 		return nil
 	}()
 	if !workLimit(err) {
-		t.Errorf("10 lookups over a 5-input budget: %v", err)
+		t.Errorf("one lookup over a read budget of half the input: %v", err)
 	}
 }
 
 // Shape A: object stream 5 declares /Length 9 000 000 (its zlib data ends long before) and the form XObject 6 after it,
 // 2 MiB of empty stored blocks, takes its /Length from member 7 of 5. Every `/Fm Do` re-reads the form through the
-// library: the member lookup of 5 is charged, and the form's encoded data — not the lookup's real inflate input — is
-// charged to the plain budget (it was read free inside 5's declared range). 2 000 Do run out of budget.
+// library: the form's encoded data is charged as read on every read (the pre-v0.1.5 meter once read it free inside 5's
+// declared range). 2 000 Do run out of budget.
 func TestWorkFormDataNotFreeAfterLookup(t *testing.T) {
 	const pad = 2 << 20
 	form := storedZlib(nil, pad)
@@ -127,7 +125,7 @@ func TestWorkFormDataNotFreeAfterLookup(t *testing.T) {
 	}, map[int]int{7: 5})
 	b := pdfwork.NewBudget()
 	_, err := Op{Budget: b}.SuggestVisible(doc, "", 1, 1000, 1000, 10000, 5000, false)
-	if !workLimit(err) || b.Plain < b.PlainMax {
-		t.Errorf("2 000 Do of a 2 MiB form: %v (plain %d of %d, stm %d)", err, b.Plain, b.PlainMax, b.Stm)
+	if !workLimit(err) || b.Read() <= b.MaxRead {
+		t.Errorf("2 000 Do of a 2 MiB form: %v (read %d of %d, decoded %d)", err, b.Read(), b.MaxRead, b.Decoded())
 	}
 }

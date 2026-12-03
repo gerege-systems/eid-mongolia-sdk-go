@@ -206,7 +206,7 @@ func prepare(doc []byte, o PrepareOptions, budget *pdfwork.Budget) (*Prepared, e
 	if err != nil {
 		return nil, err
 	}
-	if budget.Exceeded() {
+	if pdfwork.Exceeded(budget) {
 		return nil, newErr(CodePDFInvalid, "PDF задлах ажлын хязгаар хэтэрлээ", nil)
 	}
 	base, pageHex := doc, ""

@@ -15,7 +15,8 @@ import (
 
 // Work bound (pdfwork, work.go): the PDF library re-parses an object on every Key / Index that reaches it, so the node
 // bound alone left hours of parsing (a 4 MiB object reached 2^18 times). These tests assert the work counters — objects
-// resolved (Cache.Resolves) and bytes charged (Budget.Plain / Budget.Stm) — not wall-clock time.
+// resolved (Cache.Resolves) and bytes the library charged to its budget (Budget.Read / Budget.Decoded) — not
+// wall-clock time.
 
 const pad = 4 << 20 // a 4 MiB object
 
@@ -59,10 +60,15 @@ func openWork(t *testing.T, doc []byte, b *pdfwork.Budget) *incremental {
 	return inc
 }
 
-func limits(plain, stm int64) *pdfwork.Budget { return &pdfwork.Budget{PlainMax: plain, StmMax: stm} }
+func limits(read, decoded int64) *pdfwork.Budget {
+	return &pdfwork.Budget{MaxRead: read, MaxDecoded: decoded}
+}
 
+// workLimit — err is the operation failing on a work limit: the library's *pdf.BudgetError or pdfwork.LimitError,
+// recovered into ErrPDF.
 func workLimit(err error) bool {
-	return errors.Is(err, ErrPDF) && strings.Contains(fmt.Sprint(err), "хязгаар хэтэрлээ")
+	m := fmt.Sprint(err)
+	return errors.Is(err, ErrPDF) && (strings.Contains(m, "хязгаар хэтэрлээ") || strings.Contains(m, " budget of "))
 }
 
 // A large self-kid is parsed once; the walk then ends at the node bound (it was 2^18 × 4 MiB of parsing).
@@ -74,13 +80,13 @@ func TestWorkLargeSelfKid(t *testing.T) {
 			t.Errorf("pageCount: %v", err)
 		}
 	})
-	if inc.cache.Resolves != 1 || inc.budget.Plain > 2*int64(len(doc)) {
-		t.Errorf("resolves %d, plain %d (document %d)", inc.cache.Resolves, inc.budget.Plain, len(doc))
+	if inc.cache.Resolves != 1 || inc.budget.Read() > 2*int64(len(doc)) {
+		t.Errorf("resolves %d, read %d (document %d)", inc.cache.Resolves, inc.budget.Read(), len(doc))
 	}
 }
 
-// The same node inside a Flate object stream: the stream is measured once and the one lookup is charged its decoded
-// length — the library re-inflated it on every lookup.
+// The same node inside a Flate object stream: the one lookup decodes the stream once (charged its decoded length) and
+// parses the member (charged as read).
 func TestWorkObjStmSelfKid(t *testing.T) {
 	doc := objStmTreePDF(padded("<< /Type /Pages /Kids [2 0 R 2 0 R] /Count 2 >>"))
 	if len(doc) > 1<<20 {
@@ -93,18 +99,20 @@ func TestWorkObjStmSelfKid(t *testing.T) {
 		}
 	})
 	s := int64(pad + 100)
-	if inc.cache.Resolves != 1 || inc.budget.Stm < 2*pad || inc.budget.Stm > 2*s {
-		t.Errorf("resolves %d, stm %d", inc.cache.Resolves, inc.budget.Stm)
+	if d := inc.budget.Decoded(); inc.cache.Resolves != 1 || d < pad || d > s+1<<10 || inc.budget.Read() < pad {
+		t.Errorf("resolves %d, decoded %d, read %d", inc.cache.Resolves, d, inc.budget.Read())
 	}
-	// The whole bounded walk fits in the work of 4 lookups (uncached, each lookup re-inflated the stream).
-	if _, err := pageCount(openWork(t, doc, limits(pdfwork.MaxPlain, 4*s))); !treeBound(err) {
-		t.Errorf("walk within 4 lookups of work: %v", err)
+	// The whole bounded walk decodes the stream once (with v0.1.4 every lookup re-inflated it: the old meter needed the
+	// work of 4 lookups here).
+	if _, err := pageCount(openWork(t, doc, limits(pdfwork.MaxRead, s+1<<10))); !treeBound(err) {
+		t.Errorf("walk within one decode: %v", err)
 	}
 }
 
-// The object-stream charge cannot be evaded by pointing the container's xref offset at whitespace or a comment
-// before `3 0 obj` (the library skips both): the container is recognised by the xref offset itself. Ten uncached
-// library lookups are charged ten decoded streams.
+// Ten library lookups of one member, made without the SDK's cache (r.Resolve), decode its object stream once — the
+// library keeps the decoded stream (pdfwork.MaxObjStmCache) — and charge the member's parse every time: the work is
+// linear in the lookups however the container's xref offset is padded (whitespace or a comment before `3 0 obj`, which
+// the library skips). The pre-v0.1.5 meter charged each lookup the whole decoded stream (≥ 11 × the stream here).
 func TestWorkObjStmChargeNotEvaded(t *testing.T) {
 	for name, lead := range map[string]string{
 		"65 spaces": strings.Repeat(" ", 65),
@@ -120,8 +128,9 @@ func TestWorkObjStmChargeNotEvaded(t *testing.T) {
 				t.Fatalf("%s: member not read: %v", name, v)
 			}
 		}
-		if inc.budget.Stm < 11*pad {
-			t.Errorf("%s: 10 lookups + measurement charged %d decoded bytes, want ≥ %d", name, inc.budget.Stm, 11*pad)
+		if d, r := inc.budget.Decoded(), inc.budget.Read(); d < pad || d > pad+2<<10 || r < 10*pad || r > 11*pad {
+			t.Errorf("%s: 10 lookups charged decoded %d (want one stream, %d…%d), read %d (want 10 parses, %d…%d)",
+				name, d, pad, pad+2<<10, r, 10*pad, 11*pad)
 		}
 	}
 }
@@ -134,16 +143,16 @@ func TestWorkManyKidsOneLargePage(t *testing.T) {
 	if n, err := pageCount(inc); n != 1<<16+1 || err != nil {
 		t.Fatalf("pageCount %d %v", n, err)
 	}
-	if inc.cache.Resolves != 2 || inc.budget.Plain > 2*int64(len(doc)) {
-		t.Errorf("resolves %d, plain %d (document %d)", inc.cache.Resolves, inc.budget.Plain, len(doc))
+	if inc.cache.Resolves != 2 || inc.budget.Read() > 2*int64(len(doc)) {
+		t.Errorf("resolves %d, read %d (document %d)", inc.cache.Resolves, inc.budget.Read(), len(doc))
 	}
 	inc = openWork(t, doc, pdfwork.NewBudget())
 	s, err := suggestVisible(inc, "", 0, 1000, 1000, 10000, 5000, false)
 	if err != nil || s.Page != 1<<16+1 || len(s.Pages) != 1<<16+1 || !s.Pages[0].OK {
 		t.Fatalf("suggestVisible %d %d %v", s.Page, len(s.Pages), err)
 	}
-	if inc.budget.Plain > 2*int64(len(doc)) {
-		t.Errorf("suggestVisible plain %d (document %d)", inc.budget.Plain, len(doc))
+	if inc.budget.Read() > 2*int64(len(doc)) {
+		t.Errorf("suggestVisible read %d (document %d)", inc.budget.Read(), len(doc))
 	}
 }
 
@@ -157,12 +166,13 @@ func TestWorkSelfParentSuggest(t *testing.T) {
 	if err != nil || s.Page != 1<<16+1 || !s.Pages[1<<16].OK {
 		t.Fatalf("suggestVisible %d %v", s.Page, err)
 	}
-	if inc.cache.Resolves != 3 || inc.budget.Plain > 2*int64(len(doc)) {
-		t.Errorf("resolves %d, plain %d (document %d)", inc.cache.Resolves, inc.budget.Plain, len(doc))
+	if inc.cache.Resolves != 3 || inc.budget.Read() > 2*int64(len(doc)) {
+		t.Errorf("resolves %d, read %d (document %d)", inc.cache.Resolves, inc.budget.Read(), len(doc))
 	}
 }
 
-// Each limit exactly met passes; one byte less fails.
+// Each limit met passes; one byte less than the work fails. The library charges a whole 4 KiB buffer load before it
+// refunds what the parser did not consume, so the read limit needs that much above the work to pass.
 func TestWorkLimitBoundary(t *testing.T) {
 	for name, doc := range map[string][]byte{
 		"plain":         pageTreePDF("<< /Type /Pages /Kids ["+refs(3, 100)+"] /Count 100 >>", padded("<< /Type /Page /Parent 2 0 R "+letter+" >>")),
@@ -173,7 +183,7 @@ func TestWorkLimitBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: pageCount %v", name, err)
 		}
-		plain, stm := inc.budget.Plain, inc.budget.Stm
+		read, decoded := inc.budget.Read(), inc.budget.Decoded()
 		run := func(b *pdfwork.Budget) (n int, err error) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -186,22 +196,22 @@ func TestWorkLimitBoundary(t *testing.T) {
 			}
 			return pageCount(inc)
 		}
-		if n, err := run(limits(plain, stm)); n != want || err != nil {
+		if n, err := run(limits(read+4<<10, decoded)); n != want || err != nil {
 			t.Errorf("%s: limits = work: %d %v", name, n, err)
 		}
-		if _, err := run(limits(plain-1, stm)); !workLimit(err) {
-			t.Errorf("%s: plain limit = work - 1: %v", name, err)
+		if _, err := run(limits(read-1, decoded)); !workLimit(err) {
+			t.Errorf("%s: read limit = work - 1: %v", name, err)
 		}
-		if stm > 0 {
-			if _, err := run(limits(plain, stm-1)); !workLimit(err) {
-				t.Errorf("%s: object-stream limit = work - 1: %v", name, err)
-			}
+		if _, err := run(limits(read+4<<10, decoded-1)); decoded > 0 && !workLimit(err) {
+			t.Errorf("%s: decoded limit = work - 1: %v", name, err)
 		}
 	}
 }
 
 // A dense page — 5 000 text runs over 20 fonts that live in a ~1 MiB object stream — scans in one pass: each font
-// object is looked up once (it was 5 000 lookups × the decoded stream: gigabytes → PDF_INVALID).
+// object is looked up once (it was 5 000 lookups × the decoded stream: gigabytes → PDF_INVALID) and the stream is
+// decoded once. Read counts the document's bytes plus what is parsed from the decoded stream — at most the stream once
+// (CI: read 1 279 491 for a 218 437-byte document and a 1 058 998-byte stream).
 func TestWorkDenseTfPage(t *testing.T) {
 	doc, s := denseTfPDF(5000, 1<<20)
 	inc := openWork(t, doc, pdfwork.NewBudget())
@@ -209,8 +219,8 @@ func TestWorkDenseTfPage(t *testing.T) {
 	if err != nil || sg.Placement.Status == PlaceUnscanned {
 		t.Fatalf("suggestVisible %+v %v", sg.Placement, err)
 	}
-	if inc.budget.Stm > 32*s || inc.budget.Plain > 4*int64(len(doc)) {
-		t.Errorf("stm %d (stream %d), plain %d (document %d)", inc.budget.Stm, s, inc.budget.Plain, len(doc))
+	if inc.budget.Decoded() > 2*s || inc.budget.Read() > 4*int64(len(doc))+s {
+		t.Errorf("decoded %d (stream %d), read %d (document %d)", inc.budget.Decoded(), s, inc.budget.Read(), len(doc))
 	}
 }
 
@@ -383,8 +393,8 @@ func TestWorkLegitObjStmDocument(t *testing.T) {
 	if err != nil || s.Page != n || len(s.Pages) != n {
 		t.Fatalf("suggestVisible %d %d %v", s.Page, len(s.Pages), err)
 	}
-	if inc.budget.Plain > pdfwork.MaxPlain/4 || inc.budget.Stm > pdfwork.MaxStm/4 {
-		t.Errorf("plain %d, stm %d: less than 4× headroom", inc.budget.Plain, inc.budget.Stm)
+	if inc.budget.Read() > pdfwork.MaxRead/4 || inc.budget.Decoded() > pdfwork.MaxDecoded/4 {
+		t.Errorf("read %d, decoded %d: less than 4× headroom", inc.budget.Read(), inc.budget.Decoded())
 	}
 	if page, pn, err := DefaultStampPage(doc, "https://ca.eidmongolia.mn/verify/"+verifyDocA); page != n || pn != n || err != nil {
 		t.Errorf("DefaultStampPage %d %d %v", page, pn, err)

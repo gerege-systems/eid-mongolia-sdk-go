@@ -80,10 +80,10 @@ const (
 	maxObjStmWork          = 1 << 33
 	maxObjStmPairReads     = 1 << 25
 	objStmCompressedWeight = 32
-	// maxObjStmPass — Σ хос × max(n, c): pdfwork-ийн нэг дамжлагын тооцоо (гишүүн бүрийн хайлтад агуулагчийн бүх задалсан
-	// эсвэл шахсан урт; v14/v15-ийн 2^30 хэвээр). CheckStructure-ийн зөвшөөрсөн баримт бүр Prepare-ийн нэг ажлын төсөвт
-	// (pdfwork.MaxStm = 1.5 GiB — дамжлага + хуудасны алхалт) багтана. Үүнийг өсгөх нь gerege-systems/pdf-д задалсан ObjStm-ийн
-	// кэш + гишүүний индекс орсны дараа л боломжтой (одоо гишүүн бүрд stream-ийг дахин задалдаг).
+	// maxObjStmPass — Σ хос × max(n, c): v0.1.4 уншигчийн нэг дамжлагын ажил (гишүүн бүрийн хайлтад агуулагчийн бүх
+	// задалсан эсвэл шахсан урт; v14/v15-ийн 2^30 хэвээр). gerege-systems/pdf v0.1.5 нь ObjStm-ийг уншигч тутамд нэг удаа
+	// задалж индекслэдэг (pdfwork.MaxObjStmCache) тул дамжлагын бодит ажил шугаман болсон; хил нь тайлангууд (corpus)
+	// өөрчлөгдөхгүйн тулд хэвээр — өсгөх нь корпусын шинэ хувилбар.
 	maxObjStmPass = 1 << 30
 	// maxPredictorColumns — xref stream-ийн /DecodeParms /Columns-ийн дээд утга. PNG predictor-ийн мөр нь xref-ийн нэг мөр
 	// (Σ /W ≤ 3 × 8 = 24 байт; корпус, golden-д 4–5); их утгыг ISO 32000 зөвхөн зурагт хэрэглэдэг. Уншигч мөр бүрд
@@ -232,7 +232,7 @@ type objStmInfo struct {
 	indirect    bool // /Type /Filter /DecodeParms /N /First-ийн аль нэг нь лавлагаа (давтахгүй — fail-closed)
 	// /DecodeParms-ийн predictor-ийн мөр: уншигч /Predictor 12 үед 1+Columns байтын хоёр буфер хуваарилж бүтэн мөрийг
 	// задалдаг (gerege-systems/pdf read.go applyFilter) — /Columns 10^11 нь recover() барихгүй out-of-memory. Уншигч
-	// stream-ийг /Type-аас үл хамааран нээж болох (pdfwork measure, DSS, дардас) тул дүрэм бүх stream-ийн толинд:
+	// stream-ийг /Type-аас үл хамааран нээж болох (v0.1.4-ийн pdfwork хэмжигч, DSS, дардас) тул дүрэм бүх stream-ийн толинд:
 	//   - parmsRef — /DecodeParms-ийн дотор ямар ч лавлагаа (xref stream-д хориотой);
 	//   - parmsLibRef — уншигчийн resolve хийдэг лавлагаа: /DecodeParms массивын элемент, параметрийн /Predictor /Columns
 	//     (/JBIG2Globals зэрэг бусад лавлагаа зөвшөөрөгдөнө);
@@ -274,7 +274,7 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 						s.sections++
 					}
 					// Ямар ч stream-ийн (ба толийн) /DecodeParms: /Columns шууд бүхэл 1…maxStreamColumns, уншигчийн resolve
-					// хийдэг лавлагаагүй — уншигч /Type-ийг шалгахаас өмнө stream-ийг нээж болно (pdfwork measure).
+					// хийдэг лавлагаагүй — уншигч /Type-ийг шалгахаас өмнө stream-ийг нээж болно (v0.1.4-ийн pdfwork хэмжигч).
 					if info.parmsLibRef || info.columnsBad || info.columnsMax > maxStreamColumns {
 						return ErrStructure
 					}

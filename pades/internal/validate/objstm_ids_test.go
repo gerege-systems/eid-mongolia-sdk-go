@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gerege-systems/pdf"
+
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/pdfwork"
 )
 
@@ -87,6 +89,7 @@ func TestGraphRecovered(t *testing.T) {
 		want error
 	}{
 		{"work limit", &pdfwork.LimitError{What: "x"}, ErrStructure},
+		{"library work budget", &pdf.BudgetError{Resource: "read", Limit: 1}, ErrStructure},
 		{"runtime error", runtimeErr, ErrStructure},
 		{"library parse error", fmt.Errorf("malformed PDF: x"), nil},
 		{"library string panic", "not a stream", nil},
@@ -104,12 +107,14 @@ func TestCheckObjStmIDsBudgetFailsClosed(t *testing.T) {
 	if err := checkObjStmIDsWith(doc, pdfwork.NewBudget()); err != nil {
 		t.Fatalf("default budget: %v", err)
 	}
-	// Exactly what opening the reader costs: the check's own reads (containers, headers) then exceed the budget.
+	// A read budget of what opening the reader costs: it is exhausted while opening (the library charges a whole 4 KiB
+	// load before refunding) or by the check's own reads (containers, headers) — either way the library's
+	// *pdf.BudgetError, which the check must turn into ErrStructure, never "accepted".
 	b0 := pdfwork.NewBudget()
 	if _, err := pdfwork.Open(doc, b0); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkObjStmIDsWith(doc, &pdfwork.Budget{PlainMax: b0.Plain, StmMax: pdfwork.MaxStm}); !errors.Is(err, ErrStructure) {
+	if err := checkObjStmIDsWith(doc, &pdfwork.Budget{MaxRead: b0.Read(), MaxDecoded: pdfwork.MaxDecoded}); !errors.Is(err, ErrStructure) {
 		t.Fatalf("exhausted budget: %v, want ErrStructure", err)
 	}
 }

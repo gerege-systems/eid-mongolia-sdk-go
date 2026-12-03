@@ -71,7 +71,9 @@ func (o Op) AppendDSS(signed []byte, d DSS) (out []byte, err error) {
 			// Толгойн утга нь object stream доторх объект руу заасан stream-ийг уншихгүй (pdfwork.StreamGuard): хуучин
 			// заалт хэвээр, зөвхөн агуулгаар давхардлыг танихгүй.
 			if e.Kind() == pdf.Stream && !guard.Unsafe(e) {
-				if data, err := io.ReadAll(io.LimitReader(e.Reader(), maxDSSStream)); err == nil {
+				data, err := io.ReadAll(io.LimitReader(e.Reader(), maxDSSStream))
+				pdfwork.CheckRead(err) // the work limit fails AppendDSS (recovered above → ErrPDF)
+				if err == nil {
 					known[sha256.Sum256(data)] = ref.String()
 				}
 			}

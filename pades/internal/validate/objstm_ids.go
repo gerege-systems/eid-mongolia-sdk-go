@@ -99,6 +99,7 @@ func objStmHeaderIDs(r *pdf.Reader, c int) (ids []int64, ok bool, err error) {
 	}
 	n := v.Key("N").Int64()
 	data, rerr := io.ReadAll(io.LimitReader(v.Reader(), maxObjStmBytes+1))
+	pdfwork.CheckRead(rerr) // the work limit is not "unreadable" (recovered below → ErrStructure)
 	if rerr != nil || len(data) > maxObjStmBytes {
 		return nil, false, nil
 	}
@@ -293,7 +294,7 @@ func isIntegerToken(s string) bool {
 // check must fail closed, not silently pass and skip its guards.
 func graphRecovered(r any) error {
 	switch r.(type) {
-	case *pdfwork.LimitError, runtime.Error:
+	case *pdfwork.LimitError, *pdf.BudgetError, runtime.Error:
 		return ErrStructure
 	}
 	return nil

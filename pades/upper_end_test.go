@@ -26,11 +26,17 @@ func TestUpperEndPrepareContract(t *testing.T) {
 		b := pdfwork.NewBudget()
 		start := time.Now()
 		_, err := prepare(doc, o, b)
-		t.Logf("MEASURE prepare %s (%d B): %v, plain %d B (%.0f%%), stm %d B (%.0f%%), err %v", c.name, len(doc),
-			time.Since(start).Round(time.Millisecond), b.Plain, 100*float64(b.Plain)/float64(b.PlainMax), b.Stm,
-			100*float64(b.Stm)/float64(b.StmMax), err)
+		t.Logf("MEASURE prepare %s (%d B): %v, read %d B (%.0f%%), decoded %d B (%.0f%%), err %v", c.name, len(doc),
+			time.Since(start).Round(time.Millisecond), b.Read(), 100*float64(b.Read())/float64(b.MaxRead), b.Decoded(),
+			100*float64(b.Decoded())/float64(b.MaxDecoded), err)
 		if err != nil {
 			t.Errorf("%s: Prepare %v", c.name, err)
+		}
+		// Linear work: the object streams are decoded once per reader and every reader of the operation parses each
+		// object once (CI: read 13 % / 26 % of MaxRead, decoded ≤ 1 %; the pre-v0.1.5 meter charged these documents
+		// 55–56 % of its object-stream limit). At least 2× headroom at the upper end of CheckStructure's bounds.
+		if b.Read() > b.MaxRead/2 || b.Decoded() > b.MaxDecoded/2 {
+			t.Errorf("%s: less than 2× headroom (read %d, decoded %d)", c.name, b.Read(), b.Decoded())
 		}
 	}
 }
