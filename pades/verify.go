@@ -16,7 +16,7 @@ import (
 	"github.com/gerege-systems/eid-mongolia-sdk-go/pades/internal/validate"
 )
 
-// Report — CA-ийн нийтийн шалгагчийн (/v3/validate/pdf) тайлантай ижил JSON хэлбэр.
+// Report — PDF шалгалтын JSON тайлан (ValidatePDF).
 type (
 	Report          = validate.PDFReport
 	SignatureReport = validate.SignatureReport

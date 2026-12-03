@@ -917,7 +917,7 @@ reg, err := pades.Registration(done, pades.RegistrationOptions{Medium: eid.PDFMe
 	OnBehalfOf: "NTRMN-6235972"})
 _, err = c.PDF.RegisterSignature(ctx, reg) // POST /pdf/signatures
 // done.PDF — PAdES-BASELINE-LT
-rep, err := pades.ValidatePDF(ctx, done.PDF, pades.ValidateOptions{}) // 与 CA 的 /v3/validate/pdf 相同的报告（§7.2）
+rep, err := pades.ValidatePDF(ctx, done.PDF, pades.ValidateOptions{}) // JSON 报告（§7.2）
 ```
 
 完整的、由编译器检查的版本：`pades/example_test.go`（`Example`）。
@@ -986,8 +986,8 @@ p, err := pades.Prepare(pdfBytes, pades.PrepareOptions{SignerCert: cert, VerifyP
 
 ### 7.2. 验证已签名的 PDF——`pades.ValidatePDF`（v0.7.0）
 
-RP 在自己的后端上（无需将文件发往任何地方），使用 CA 公共验证器（`/v3/validate/pdf`）的代码进行验证——
-报告与 CA 的 JSON 相同（snake_case）。浏览器中的规则相同：TS SDK 的 `validatePdf`（`@gerege-systems/eid-mongolia-sdk/validate`）。
+RP 在自己的后端上（无需将文件发往任何地方），使用 eID 验证器的代码进行验证——
+报告为 JSON（snake_case）。浏览器中的规则相同：TS SDK 的 `validatePdf`（`@gerege-systems/eid-mongolia-sdk/validate`）。
 
 ```go
 rep, err := pades.ValidatePDF(ctx, pdfBytes, pades.ValidateOptions{}) // 默认：内置的国家 Root CA，在线吊销检查
@@ -1045,9 +1045,9 @@ for _, s := range rep.Signatures {
   （shadow attack）→ `modified_after_signing`；后续签名只有其自身完整性成立时才算“仅签名扩展”（不将其印章的 `/Name` 与
   证书名称比较——eID 桌面客户端在此写入西里尔文的门户姓名，`PrepareOptions.SignerName` 也可设为任意名称；`signer_name`
   始终来自证书，语料 v15）；签名后被修改的文档永远不会报告 `platform_attested`。
-- `key_medium`：SDK 中仅来自证书——带 qcStatements 的公民 SIGN → `phone`，其他为 `unknown`。CA（`POST
-  /v3/validate/pdf`）根据自己的登记确定 `token`，以及 eID 签发的组织印章的 `server_software` / `server_hsm`
- （密钥位于服务器一侧；这并不声明其为 QSCD）——取值为 `pades.KeyMediumToken` | `KeyMediumPhone` |
+- `key_medium`：SDK 中仅来自证书——带 qcStatements 的公民 SIGN → `phone`，其他为 `unknown`。`token`，以及
+  eID 签发的组织印章的 `server_software` / `server_hsm`
+ （密钥位于服务器一侧；这并不声明其为 QSCD）仅存在于 eID 的登记中——取值为 `pades.KeyMediumToken` | `KeyMediumPhone` |
   `KeyMediumServerSoftware` | `KeyMediumServerHSM` | `KeyMediumUnknown`（v0.27.0）。`session_id`、`doc_id`、`on_behalf_of_*`、`stamp_lookup` 来自 CA 的登记——SDK 中没有。
 - 已加密的 PDF（`/Encrypt`——RC4、AES-128、AES-256，即使用户密码为空）→ `PDF_ENCRYPTED`（v0.7.1；
   此前为 `PDF_INVALID`，而且对于 RC4，会将正确的签名误判为 `malformed_signature` 而视为无效）。TS SDK 与 CA 相同。
@@ -1082,7 +1082,7 @@ done, err := pades.SealPDF(ctx, c.Seal, "NTRMN-6235972", pdfBytes, pades.SealOpt
 （`overlap`）。若图章放不进页面（例如页面极小），印章不可见，且 `done.Placement` = nil。
 `SealOptions.Appearance`——自行指定位置（与公民的 `Appearance` 相同，`Exact` 也适用），`SealOptions.Invisible: true`——
 之前不可见的输出（字节一致）。结果在 `done.Placement` 中。之前的签名（包括公民的可见签名）
-仍然有效。**注意：** 早于本版本的验证器（CA 的 `/v3/validate/pdf`、TS SDK）不识别印章图章，
+仍然有效。**注意：** 早于本版本的验证器（例如旧版 TS SDK）不识别印章图章，
 因此会将之前的签名报告为已被修改——在它们更新之前，请使用 `Invisible: true`。
 
 **带 QR 的印章图章（Unreleased——仅限验证器）。** `pades/APPEARANCE_SPEC.md` §6.5：与公民图章相同的结构
@@ -1096,8 +1096,7 @@ self-validation）识别带 QR 的印章；写入方（`SealPDF`）默认仍输�
 印章之后，当公民做可见签名时，必须提供 `opts.docId`（由调用方自行登记），否则仍然
 返回 `REQUEST_INVALID`，与之前相同。
 
-验证器（`pades.ValidatePDF`、CA 的
-`/v3/validate/pdf`）会将此签名归类为 `certificate.usage = "seal"`——请向用户显示为“组织印章”。
+验证器（`pades.ValidatePDF`）会将此签名归类为 `certificate.usage = "seal"`——请向用户显示为“组织印章”。
 错误：`CodeSignerInvalid`（证书不是 e-Seal，或在盖章期间证书已更换——重试）、
 `CodeSignatureInvalid`、`CodeTSAUnavailable`/`CodeLTVUnavailable`（临时性），RP-API 的错误（`*ForbiddenError`、`*APIError`）
 保持不变——若盖章已关闭，则为 503 `eid.ErrSealServiceDisabled`（§3.10；`SealPDF` 不会重试，也绝不会返回未盖章的文件）。`pades.Sealer` 接口（`*eid.SealService` 实现了它）——可在测试中替换。

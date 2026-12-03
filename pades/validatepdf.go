@@ -30,10 +30,10 @@ type ValidateOptions struct {
 	HTTPClient *http.Client
 }
 
-// ValidatePDF — PDF доторх бүх PAdES/CMS гарын үсгийг CA-ийн нийтийн шалгагчийн (/v3/validate/pdf) кодоор шалгана:
+// ValidatePDF — PDF доторх бүх PAdES/CMS гарын үсгийг eID-ийн шалгагчийн кодоор шалгана:
 // ByteRange/messageDigest-ийн бүрэн бүтэн байдал, CMS гарын үсэг, гинж (үндэсний Root CA 01 хүртэл), KU/EKU, хугацаа,
 // RFC 3161 цагийн тэмдэг, гарын үсгийн дараах revision (modified_after_signing, харагдах гарын үсэг — APPEARANCE_SPEC
-// §5), LTV ба гэрчилгээний түвшин (certificate_level). Тайлан CA-ийн /v3/validate/pdf-тэй ижил JSON хэлбэртэй.
+// §5), LTV ба гэрчилгээний түвшин (certificate_level). Тайлан JSON хэлбэртэй (TS/Java/.NET SDK-тэй ижил).
 //
 // Цуцлалт (eID-ийн 04/05-аас гарсан гэрчилгээнд): онлайн — гэрчилгээний AIA OCSP, эс бөгөөс CDP CRL (олгогчийн
 // гарын үсгээр шалгана); хариу авч чадаагүй эсвэл Offline бол баримтын DSS-ийн OCSP/CRL. Аль нь ч үгүй бол
@@ -96,8 +96,8 @@ func ValidatePDF(ctx context.Context, doc []byte, o ValidateOptions) (*Report, e
 	return rep, nil
 }
 
-// SignatureReport.KeyMedium-ийн утгууд (CA POST /v3/validate/pdf-ийн key_medium). ValidatePDF нь гэрчилгээнээс л
-// KeyMediumPhone | KeyMediumUnknown тавина; KeyMediumToken ба сервер талын хоёр утгыг зөвхөн CA бүртгэлээсээ тогтооно.
+// SignatureReport.KeyMedium-ийн утгууд (тайлангийн key_medium). ValidatePDF нь гэрчилгээнээс л
+// KeyMediumPhone | KeyMediumUnknown тавина; KeyMediumToken ба сервер талын хоёр утгыг зөвхөн eID-ийн бүртгэл мэднэ.
 const (
 	// KeyMediumToken — USB токен.
 	KeyMediumToken = "token"

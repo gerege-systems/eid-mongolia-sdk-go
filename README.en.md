@@ -918,7 +918,7 @@ reg, err := pades.Registration(done, pades.RegistrationOptions{Medium: eid.PDFMe
 	OnBehalfOf: "NTRMN-6235972"})
 _, err = c.PDF.RegisterSignature(ctx, reg) // POST /pdf/signatures
 // done.PDF — PAdES-BASELINE-LT
-rep, err := pades.ValidatePDF(ctx, done.PDF, pades.ValidateOptions{}) // the same report as the CA's /v3/validate/pdf (§7.2)
+rep, err := pades.ValidatePDF(ctx, done.PDF, pades.ValidateOptions{}) // JSON report (§7.2)
 ```
 
 The full version, checked by the compiler: `pades/example_test.go` (`Example`).
@@ -987,8 +987,8 @@ p, err := pades.Prepare(pdfBytes, pades.PrepareOptions{SignerCert: cert, VerifyP
 
 ### 7.2. Verifying a signed PDF — `pades.ValidatePDF` (v0.7.0)
 
-The RP verifies on its own backend (without sending the file anywhere) with the code of the CA's public verifier (`/v3/validate/pdf`) —
-the report is identical to the CA's JSON (snake_case). The same rules in the browser: the TS SDK's `validatePdf` (`@gerege-systems/eid-mongolia-sdk/validate`).
+The RP verifies on its own backend (without sending the file anywhere) with eID's verifier code —
+the report is JSON (snake_case). The same rules in the browser: the TS SDK's `validatePdf` (`@gerege-systems/eid-mongolia-sdk/validate`).
 
 ```go
 rep, err := pades.ValidatePDF(ctx, pdfBytes, pades.ValidateOptions{}) // default: the embedded national Root CA, online revocation
@@ -1053,9 +1053,9 @@ for _, s := range rep.Signatures {
   integrity holds (its stamp's `/Name` is not compared with its certificate's name — the eID desktop client writes the
   Cyrillic portal name there and `PrepareOptions.SignerName` may set any name; `signer_name` always comes from the
   certificate, corpus v15); `platform_attested` is never reported for a document modified after signing.
-- `key_medium`: from the certificate only in the SDK — a citizen SIGN with qcStatements → `phone`, otherwise `unknown`. The CA (`POST
-  /v3/validate/pdf`) determines `token` from its own registry, and `server_software` / `server_hsm` for organizational seals issued by eID
-  (the key is on the server side; this is not a claim of QSCD) — the values are `pades.KeyMediumToken` | `KeyMediumPhone` |
+- `key_medium`: from the certificate only in the SDK — a citizen SIGN with qcStatements → `phone`, otherwise `unknown`. The values
+  `token`, and `server_software` / `server_hsm` for organizational seals issued by eID
+  (the key is on the server side; this is not a claim of QSCD), are known only to eID's registry — the values are `pades.KeyMediumToken` | `KeyMediumPhone` |
   `KeyMediumServerSoftware` | `KeyMediumServerHSM` | `KeyMediumUnknown` (v0.27.0). `session_id`, `doc_id`, `on_behalf_of_*`, `stamp_lookup` come from the CA's registry — they are not in the SDK.
 - An encrypted PDF (`/Encrypt` — RC4, AES-128, AES-256, even with an empty user password) → `PDF_ENCRYPTED` (v0.7.1;
   previously `PDF_INVALID`, and with RC4 a correct signature was wrongly treated as invalid as `malformed_signature`). The same in the TS SDK and the CA.
@@ -1089,7 +1089,7 @@ if there is content there, it moves to free space under PLACEMENT_SPEC's rules, 
 (`overlap`). If the stamp does not fit on the page (e.g. a very small page), the seal is invisible and `done.Placement` = nil.
 `SealOptions.Appearance` — to set the position yourself (the same as the citizen `Appearance`, `Exact` too), `SealOptions.Invisible: true` —
 the previous invisible output (byte-identical). The result is in `done.Placement`. Earlier signatures (including a citizen's visible signature)
-remain valid. **Note:** verifiers older than this release (the CA's `/v3/validate/pdf`, the TS SDK) do not recognize the seal stamp,
+remain valid. **Note:** verifiers older than this release (e.g. older TS SDK versions) do not recognize the seal stamp,
 so they report an earlier signature as modified — use `Invisible: true` until they are updated.
 
 **A seal stamp with a QR (Unreleased — verifier only).** `pades/APPEARANCE_SPEC.md` §6.5: the same structure as the citizen stamp
@@ -1103,8 +1103,7 @@ and giving a different `opts.docId` is `REQUEST_INVALID`. A random docId is not 
 seal, when a citizen makes a visible signature `opts.docId` (which the caller registers itself) is required, otherwise `REQUEST_INVALID`
 as before.
 
-The verifier (`pades.ValidatePDF`, the CA's
-`/v3/validate/pdf`) classifies this signature as `certificate.usage = "seal"` — show it to users as an "Organization seal".
+The verifier (`pades.ValidatePDF`) classifies this signature as `certificate.usage = "seal"` — show it to users as an "Organization seal".
 Errors: `CodeSignerInvalid` (the cert is not an e-Seal, or it changed between sealing — try again),
 `CodeSignatureInvalid`, `CodeTSAUnavailable`/`CodeLTVUnavailable` (transient), and the RP-API errors (`*ForbiddenError`, `*APIError`)
 remain — if sealing is disabled, 503 `eid.ErrSealServiceDisabled` (§3.10; `SealPDF` does not retry and never returns an unsealed file). The `pades.Sealer` interface (satisfied by `*eid.SealService`) — can be substituted in tests.

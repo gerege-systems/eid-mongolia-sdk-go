@@ -919,7 +919,7 @@ reg, err := pades.Registration(done, pades.RegistrationOptions{Medium: eid.PDFMe
 	OnBehalfOf: "NTRMN-6235972"})
 _, err = c.PDF.RegisterSignature(ctx, reg) // POST /pdf/signatures
 // done.PDF — PAdES-BASELINE-LT
-rep, err := pades.ValidatePDF(ctx, done.PDF, pades.ValidateOptions{}) // CA-ийн /v3/validate/pdf-тэй ижил тайлан (§7.2)
+rep, err := pades.ValidatePDF(ctx, done.PDF, pades.ValidateOptions{}) // JSON тайлан (§7.2)
 ```
 
 Бүтэн, compile-оор шалгагддаг хувилбар: `pades/example_test.go` (`Example`).
@@ -988,8 +988,8 @@ p, err := pades.Prepare(pdfBytes, pades.PrepareOptions{SignerCert: cert, VerifyP
 
 ### 7.2. Гарын үсэгтэй PDF шалгах — `pades.ValidatePDF` (v0.7.0)
 
-RP өөрийн backend дээр (файлыг хаашаа ч илгээлгүй) CA-ийн нийтийн шалгагчийн (`/v3/validate/pdf`) кодоор шалгана —
-тайлан нь CA-ийн JSON-той ижил (snake_case). Хөтөчид ижил дүрэм: TS SDK `validatePdf` (`@gerege-systems/eid-mongolia-sdk/validate`).
+RP өөрийн backend дээр (файлыг хаашаа ч илгээлгүй) eID-ийн шалгагчийн кодоор шалгана —
+тайлан нь JSON (snake_case). Хөтөчид ижил дүрэм: TS SDK `validatePdf` (`@gerege-systems/eid-mongolia-sdk/validate`).
 
 ```go
 rep, err := pades.ValidatePDF(ctx, pdfBytes, pades.ValidateOptions{}) // анхдагч: шигтгэсэн үндэсний Root CA, онлайн цуцлалт
@@ -1053,9 +1053,9 @@ for _, s := range rep.Signatures {
   гэрчилгээний нэртэй харьцуулахгүй — eID desktop клиент тэнд порталын кирилл нэр бичдэг, `PrepareOptions.SignerName` дурын
   нэр өгч болно; `signer_name` үргэлж гэрчилгээнээс, корпус v15); гарын үсгийн дараа өөрчлөгдсөн баримтад
   `platform_attested` хэзээ ч үгүй.
-- `key_medium`: SDK гэрчилгээнээс л — qcStatements-тэй иргэний SIGN → `phone`, бусад `unknown`. CA (`POST
-  /v3/validate/pdf`) бүртгэлээсээ `token`, мөн eID-ийн олгосон байгууллагын тамганд `server_software` / `server_hsm`-ийг
-  (түлхүүр сервер талд; QSCD гэсэн мэдэгдэл биш) тогтооно — утгууд `pades.KeyMediumToken` | `KeyMediumPhone` |
+- `key_medium`: SDK гэрчилгээнээс л — qcStatements-тэй иргэний SIGN → `phone`, бусад `unknown`. `token`, мөн
+  eID-ийн олгосон байгууллагын тамганы `server_software` / `server_hsm`
+  (түлхүүр сервер талд; QSCD гэсэн мэдэгдэл биш) зөвхөн eID-ийн бүртгэлд — утгууд `pades.KeyMediumToken` | `KeyMediumPhone` |
   `KeyMediumServerSoftware` | `KeyMediumServerHSM` | `KeyMediumUnknown` (v0.27.0). `session_id`, `doc_id`, `on_behalf_of_*`, `stamp_lookup` нь CA-ийн бүртгэлээс — SDK-д байхгүй.
 - Шифрлэгдсэн PDF (`/Encrypt` — RC4, AES-128, AES-256, хоосон хэрэглэгчийн нууц үгтэй ч) → `PDF_ENCRYPTED` (v0.7.1;
   өмнө нь `PDF_INVALID`, RC4-д зөв гарын үсгийг `malformed_signature` гэж буруу хүчингүйд тооцдог байв). TS SDK, CA ижил.
@@ -1089,7 +1089,7 @@ self-validation. Баталгаажуулалтын хуудас нэмэхгү�
 (`overlap`). Хуудсанд дардас багтахгүй бол (жишээ нь маш жижиг хуудас) тамга үл харагдана, `done.Placement` = nil.
 `SealOptions.Appearance` — байршлыг өөрөө өгөх (иргэний `Appearance`-тэй ижил, `Exact` ч), `SealOptions.Invisible: true` —
 өмнөх үл харагдах гаралт (байт-ижил). Үр дүн `done.Placement`-д. Өмнөх гарын үсгүүд (иргэний харагдах гарын үсэг ч)
-хүчинтэй хэвээр. **Анхаар:** энэ хувилбараас өмнөх шалгагчид (CA `/v3/validate/pdf`, TS SDK) тамганы дардсыг таньдаггүй
+хүчинтэй хэвээр. **Анхаар:** энэ хувилбараас өмнөх шалгагчид (жишээ нь хуучин TS SDK) тамганы дардсыг таньдаггүй
 тул өмнөх гарын үсгийг өөрчлөгдсөн гэж мэдээлнэ — тэдгээр шинэчлэгдэх хүртэл `Invisible: true` ашиглана уу.
 
 **QR-тэй тамганы дардас (Unreleased — зөвхөн шалгагчид).** `pades/APPEARANCE_SPEC.md` §6.5: иргэний дардастай ижил бүтэц
@@ -1102,8 +1102,7 @@ QR-тэй дардас — `SealOptions.QR` (тамганы бүртгэлтэй
 тамгын дараа иргэн харагдах гарын үсэг зурахад `opts.docId` (дуудагч өөрөө бүртгэнэ) заавал, эс бөгөөс `REQUEST_INVALID`
 хэвээр.
 
-Шалгагч (`pades.ValidatePDF`, CA
-`/v3/validate/pdf`) энэ гарын үсгийг `certificate.usage = "seal"` гэж ангилна — хэрэглэгчид «Байгууллагын тамга» гэж
+Шалгагч (`pades.ValidatePDF`) энэ гарын үсгийг `certificate.usage = "seal"` гэж ангилна — хэрэглэгчид «Байгууллагын тамга» гэж
 харуулна уу.
 Алдаа: `CodeSignerInvalid` (cert e-Seal биш, эсвэл тамгалах хооронд cert солигдсон — дахин оролд),
 `CodeSignatureInvalid`, `CodeTSAUnavailable`/`CodeLTVUnavailable` (түр), RP-API-ийн алдаа (`*ForbiddenError`, `*APIError`)
