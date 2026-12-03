@@ -304,8 +304,19 @@ func TestCheckStructureCorpus(t *testing.T) {
 	}
 }
 
-// structureRejects — CheckStructure-ийн татгалзах ёстой корпусын оролт (validate v14 E2/E3, v16 ObjStm-ийн ажил).
+// structureRejects — CheckStructure-ийн татгалзах ёстой корпусын оролт (validate v14 E2/E3, v16 ObjStm-ийн ажил, v17
+// өөрийгөө заасан ObjStm, /Columns 0, xref-ийн параметр; v17-ийн xref-predictor-* нь урьдчилсан шалгалтыг давж
+// уншигч дээр унана).
 var structureRejects = map[string]bool{
+	"objstm-length-self.pdf":                true,
+	"objstm-filter-self.pdf":                true,
+	"objstm-decodeparms-self.pdf":           true,
+	"objstm-container-in-itself.pdf":        true,
+	"objstm-mutual-length.pdf":              true,
+	"stream-columns-zero-bomb.pdf":          true,
+	"xref-w-zero-small.pdf":                 true,
+	"xref-index-total-over.pdf":             true,
+	"xref-object-2-23.pdf":                  true,
 	"objstm-many-members.pdf":               true,
 	"objstm-work-over-bound.pdf":            true,
 	"objstm-pair-reads-over-bound.pdf":      true,
