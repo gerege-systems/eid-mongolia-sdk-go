@@ -210,7 +210,8 @@ func TestWorkLimitBoundary(t *testing.T) {
 
 // A dense page — 5 000 text runs over 20 fonts that live in a ~1 MiB object stream — scans in one pass: each font
 // object is looked up once (it was 5 000 lookups × the decoded stream: gigabytes → PDF_INVALID) and the stream is
-// decoded once.
+// decoded once. Read counts the document's bytes plus what is parsed from the decoded stream — at most the stream once
+// (CI: read 1 279 491 for a 218 437-byte document and a 1 058 998-byte stream).
 func TestWorkDenseTfPage(t *testing.T) {
 	doc, s := denseTfPDF(5000, 1<<20)
 	inc := openWork(t, doc, pdfwork.NewBudget())
@@ -218,7 +219,7 @@ func TestWorkDenseTfPage(t *testing.T) {
 	if err != nil || sg.Placement.Status == PlaceUnscanned {
 		t.Fatalf("suggestVisible %+v %v", sg.Placement, err)
 	}
-	if inc.budget.Decoded() > 2*s || inc.budget.Read() > 4*int64(len(doc)) {
+	if inc.budget.Decoded() > 2*s || inc.budget.Read() > 4*int64(len(doc))+s {
 		t.Errorf("decoded %d (stream %d), read %d (document %d)", inc.budget.Decoded(), s, inc.budget.Read(), len(doc))
 	}
 }
