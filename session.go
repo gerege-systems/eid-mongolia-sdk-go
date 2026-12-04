@@ -3,7 +3,9 @@ package eid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 )
 
@@ -16,6 +18,11 @@ const (
 	// WaitGrace — ExpiresAt / discovery sessionTtl-ээс хойш нэмж хүлээх хугацаа: CA хугацаа дууссан session-ийг дараагийн
 	// poll-д COMPLETE/TIMEOUT болгодог тул сүүлчийн poll нь дуусах мөчөөс хойш явагдаж, цагийн бага зөрүүг даана.
 	WaitGrace = 15 * time.Second
+
+	// pollRetryBase, pollRetryMax — WaitForResult-ийн түр алдааны (сүлжээ, timeout, HTTP 5xx) дараах хүлээлт:
+	// min(pollRetryMax, pollRetryBase·2^(n−1)), jitter-тэй [½, 1]·d (TS / .NET / Java SDK-тэй ижил).
+	pollRetryBase = 500 * time.Millisecond
+	pollRetryMax  = 5 * time.Second
 )
 
 // SessionService — session poll (long-poll). RP-API нь serverPoll хүртэл хүлээгээд (эсвэл иргэн хариу өгмөгц)
@@ -144,6 +151,10 @@ type WaitOptions struct {
 // үз) хүлээнэ — CA хугацаа дууссан session-ийг COMPLETE/TIMEOUT болгодог тул ердийн үед тэр үр дүн ирнэ. Хугацаа дуустал
 // COMPLETE болоогүй бол сүүлчийн (RUNNING) үр дүнг алдаагүй буцаана — дуудагч EndResult == ""-ийг TIMEOUT мэт
 // боловсруулна. ctx цуцлагдвал алдаа.
+//
+// Long-poll тасарвал (CA-ийн HA: холболтын ард instance солигдох) — *NetworkError (сүлжээ, timeout) эсвэл HTTP 5xx
+// *APIError — poll-ийг exponential backoff + jitter-тэйгээр (0.5 с-ээс 5 с хүртэл) дахин хийнэ; хүлээлт дуусах мөчөөс
+// хэтрэх бол сүүлчийн алдааг буцаана. 4xx (404 session алга, 401/403, 400) болон бусад алдааг давтахгүй.
 func (s *SessionService) WaitForResult(ctx context.Context, sessionID string, o *WaitOptions) (*SessionResult, error) {
 	if o == nil {
 		o = &WaitOptions{}
@@ -154,6 +165,7 @@ func (s *SessionService) WaitForResult(ctx context.Context, sessionID string, o 
 	}
 	deadline := s.waitDeadline(ctx, o)
 	last := &SessionResult{State: StateRunning}
+	failures := 0
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -161,13 +173,48 @@ func (s *SessionService) WaitForResult(ctx context.Context, sessionID string, o 
 		}
 		r, err := s.Poll(ctx, sessionID, max(time.Second, min(poll, remaining)))
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil || !retryablePollError(err) {
+				return nil, err
+			}
+			failures++
+			wait := pollBackoff(failures)
+			if time.Until(deadline) <= wait {
+				return nil, err
+			}
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return nil, ctx.Err()
+			case <-t.C:
+			}
+			continue
 		}
+		failures = 0
 		last = r
 		if r.State == StateComplete {
 			return r, nil
 		}
 	}
+}
+
+// retryablePollError — long-poll-ийн түр алдаа: сүлжээ / timeout эсвэл HTTP 5xx (502/503/504 — HA-ийн instance солигдох).
+func retryablePollError(err error) bool {
+	var ne *NetworkError
+	if errors.As(err, &ne) {
+		return true
+	}
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status >= 500
+}
+
+// pollBackoff — n дахь дараалсан алдааны дараах хүлээлт: d = min(pollRetryMax, pollRetryBase·2^(n−1)), [d/2, d]-д jitter.
+func pollBackoff(n int) time.Duration {
+	d := pollRetryMax
+	if n < 5 {
+		d = min(pollRetryMax, pollRetryBase<<(n-1))
+	}
+	return d/2 + rand.N(d/2+1)
 }
 
 // waitDeadline — WaitForResult-ийн дуусах мөч: MaxWait > ExpiresAt > discovery sessionTtl > DefaultMaxWait.
