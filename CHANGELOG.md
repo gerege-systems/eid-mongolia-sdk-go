@@ -1,5 +1,95 @@
 # Changelog
 
+## v0.33.1 — 2026-12-04
+
+Patch release: `Session.WaitForResult` retries a cut long-poll (CA HA), hardening of the PDF parser and of the SDK's
+PDF work limit; no API change. Documents produced by the CA
+and the eID clients validate, prepare and seal as before. The PDF parser is github.com/gerege-systems/pdf v0.1.5 (object
+streams decoded once per reader, reference cycles and predictor/xref parameters rejected instead of crashing), and the
+per-operation work limit is now the parser's own budget (`pdf.Budget`: 64 MiB read, 1.5 GiB decoded — the old values).
+The validate conformance corpus is now version 17 (`pades/testdata/validate`, 124 cases; all earlier cases unchanged).
+
+### Fixed — `Session.WaitForResult` survives a cut long-poll (CA HA)
+
+- **What:** when a `GET /session/{id}` long-poll fails with a `*NetworkError` (connection cut, timeout) or an HTTP 5xx
+  `*APIError` (502/503/504 especially), `WaitForResult` now polls again after an exponential backoff with jitter —
+  d = min(5 s, 0.5 s·2^(n−1)) for the n-th consecutive failure, waiting a random [d/2, d] — instead of returning the error
+  at once. The retries stay inside the wait's deadline (`MaxWait` / `ExpiresAt` + grace / discovery `sessionTtl`): when
+  the next wait would reach it, the last error is returned. ctx cancellation ends the wait at once. 4xx (404 session not
+  found, 400, 401, 403) and every other error are returned without a retry; a COMPLETE result returns as before.
+  `QR.Result` waits through `WaitForResult` and gets the same behaviour. `Poll` (one call) is unchanged. No API change.
+- **Why:** the CA runs two app instances behind the proxy since 2026-12-03; when the instance behind a connection changes,
+  the long-poll is cut and the RP saw a hard error in the middle of a session the citizen was still answering.
+- **Where:** `session.go` (`WaitForResult`, `retryablePollError`, `pollBackoff`), `session_retry_test.go`.
+- **Verified (CI):** `TestWaitForResult_RetryCutConnection`, `_Retry503`, `_404NotRetried`, `_RetryDeadline`,
+  `_RetryCancel`, `TestPollBackoff`. The TS, .NET and Java SDKs get the same rule.
+
+### Security — PDF parser `github.com/gerege-systems/pdf` v0.1.4 → v0.1.5
+
+- **What:** the parser now decodes each object stream once per reader (a kept copy with a member index, results
+  identical to v0.1.4), turns reference cycles inside one lookup (an object-stream container whose `/Length`,
+  `/Filter` or `/DecodeParms` points into itself) into a parse error instead of a fatal stack overflow, and rejects
+  out-of-range PNG-predictor parameters (`/Columns` > 2^20, `/Colors`, `/BitsPerComponent`) and cross-reference
+  sizes before allocating. Member lookups that were quadratic in the members of a stream are now linear.
+  `pdfwork`'s external meter is unchanged in this release (it now charges less on documents that look up many
+  members of one stream, because the library no longer re-reads them); moving it onto the library's own budget
+  (`pdf.NewReaderOptions`, `pdf.Budget`) is a follow-up.
+- **Why:** the 2026-12-01 validator review traced most bypasses to these library weaknesses.
+- **Where:** `go.mod`, `go.sum`; library changes in gerege-systems/pdf PR #1 (`549ff63`, tag `v0.1.5`).
+- **Verified (CI):** this repository's suite on v0.1.5 (also run by the library's equivalence job at `571b39d`,
+  where `ValidatePDF`'s Extract output for 412 PDFs × 2 profiles and the parser's object graph, decoded streams and
+  page text for 411 PDFs were byte-identical to v0.1.4); validate corpus v16 unchanged, all 112 cases as expected.
+### Docs — no reference to the CA's `/v3/validate/pdf`
+
+- **What:** READMEs (mn, en, zh-CN) and the godoc of `pades.ValidatePDF`, `pades.Report`, the `KeyMedium*` constants and
+  `CodePDFNoSignature` no longer point RPs to the CA's `POST /v3/validate/pdf`; `ValidatePDF` is described on its own.
+- **Why:** the CA removed the public endpoint on 2026-12-03.
+- **Scope:** docs/comments only — no code, API or version change.
+- **Checked:** diff review, `gofmt -l`, `git grep validate/pdf` (remaining: internal/test notes, APPEARANCE_SPEC
+  compatibility history, CHANGELOG).
+### Security — PDF work limit moved onto the parser's own budget (`pdf.Budget`)
+
+- **What:** `pades/internal/pdfwork` no longer meters the PDF library from outside (an `io.ReaderAt` that charged
+  64-byte reads and re-measured every object-stream lookup through reflection). Every reader is opened with
+  `pdf.NewReaderOptions` and the operation's `*pdf.Budget` (`MaxRead` 64 MiB, `MaxDecoded` 1.5 GiB — the old
+  `MaxPlain` / `MaxStm` values) and keeps up to 48 MiB of decoded object streams (`MaxObjStmCache`; every document
+  `CheckStructure` accepts fits, so each object stream is decoded once and member lookups are linear).
+  - Read = bytes the parser consumes (file and decoded object streams) + raw stream bytes; Decoded = output of every
+    stream filter (now also content, form, DSS and stamp streams, not only object streams) + 32 bytes per xref entry.
+  - The library returns the limit from stream reads as an error instead of panicking: every SDK stream read re-panics
+    it (`pdfwork.CheckRead`), `Rethrow` and `CheckStructure`'s recover (`graphRecovered`) treat `*pdf.BudgetError`
+    like the old `*pdfwork.LimitError`, and `Extract` fails (`PDF_INVALID`) when the budget was exceeded anywhere.
+  - Unchanged: `CheckStructure`'s bounds (corpus reports are identical), the per-reader object `Cache`, `StreamGuard`'s
+    rules (which DSS / stamp streams are read), the limits' values, the verify-page scan limit.
+  - Edges that move: work is now linear, so a document `CheckStructure` accepts whose Prepare/SuggestPlacement page
+    walks over large object streams passed the old 1.5 GiB object-stream charge (pages × decoded stream) now succeeds;
+    `StreamGuard`'s 4 KiB bound on a padded indirect `/Length` object is measured in exact bytes instead of 64-byte
+    reads (a few dozen bytes of difference, hostile shapes only); a 1-byte object is charged its parse, not 64 bytes —
+    the contract workflow measures re-resolving one until the read limit.
+- **Why:** the external meter only approximated the library's work (it charged an object-stream lookup the whole
+  decoded container even after v0.1.5 stopped re-inflating it, and needed reflection on unexported fields); the
+  library now counts what it really does.
+- **Where:** `pades/internal/pdfwork/pdfwork.go`; callers in `pades/{suggest,prepare,verify}.go`,
+  `pades/internal/core/{occupancy,dss}.go`, `pades/internal/validate/{extract,objstm_ids,nesting}.go`; tests that
+  asserted the old meter's numbers now assert the library's (each with its reason in the test comment).
+- **Verified (CI):** the full suite (corpus v16, 112 cases, unchanged reports), the contract workflow's measurements
+  (legitimate large documents under ¼ of both limits; hostile loops end on the limit, timings in the log).
+### Tests — validate conformance corpus v17 (124 cases)
+
+- **What:** 12 new unsigned, offline cases in `pades/testdata/validate` (`manifest.version` 17; every earlier input and
+  report unchanged): object-stream containers whose `/Length`, `/Filter` or `/DecodeParms` points into themselves, a
+  container listed inside itself, two containers whose `/Length` points into each other, a cross-reference stream whose
+  PNG predictor data is cut short or has a bad row tag, `/Columns 0` on a zlib bomb, xref streams with `/W [0 0 0]`, a
+  row total of 2^21 + 1 and object number 2^23 — all `PDF_INVALID` —, and 20 000 dictionaries referencing one 4 MiB
+  member (`PDF_NO_SIGNATURE`). Inputs are deterministic, generated by `v17Inputs` (`pades/validate_v17_test.go`).
+  `TestExtractWorkLinear` asserts that Extract's work (the library budget's read / decoded counts) is linear in the
+  members of an object stream and in the references to one member.
+- **Why:** pins the PDF reader hardening of gerege-systems/pdf v0.1.5 and the move onto its budget across the Go, TS,
+  Java, .NET SDKs and the CA (eID Task №13).
+- **Where:** `pades/testdata/validate/{manifest.json,README.md,input/*.pdf}`, `pades/validate_v17_test.go`,
+  `pades/validate_golden_test.go`, `pades/internal/validate/objstm_linear_test.go`.
+- **Verified (CI):** `TestValidateGolden` (124 cases), the linear-work test.
+
 ## v0.33.0 — 2026-12-01
 
 Minor release: stricter PDF signature validation and PDF structure checks; no API change. Documents produced by the CA
