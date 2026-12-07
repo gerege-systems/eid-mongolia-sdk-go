@@ -682,10 +682,10 @@ type xrefSection struct {
 	end     int // trailer толь / xref stream объектын төгсгөл
 	trailer pdfDict
 	ents    map[int]xrefEnt // hybrid бол /XRefStm-ийн мөрүүдийг нийлүүлсэн (hybrid())
-	// Hybrid (classic trailer + /XRefStm, ISO 32000-1 §7.5.8.4): заасан xref stream объектын эхлэл ба төгсгөл
+	// Hybrid (classic trailer + /XRefStm, ISO 32000-1 §7.5.8.4): заасан xref stream объектын бодит эхлэл
 	// (stmStart == 0 бол hybrid биш); stmFree — хүснэгтэд байхгүй, stream-д чөлөөтэй гэж бичигдсэн дугаарууд.
-	stmStart, stmEnd int
-	stmFree          map[int]bool
+	stmStart int
+	stmFree  map[int]bool
 }
 
 type objStm struct {
@@ -727,6 +727,9 @@ func openView(b []byte, budget *pdfBudget) (*pdfView, error) {
 		return nil, errPDFSyntax
 	}
 	seen := map[int]bool{}
+	// starts — хэсэг ба /XRefStm stream-ийн зай алгассан бодит эхлэл: /Prev-ийн түүхий байрлал (зайтай) ба
+	// /XRefStm нэг объектыг хоёр өөр хэсэг болгон уншуулахгүй.
+	starts := map[int]bool{}
 	for {
 		if len(v.sections) == maxXrefSections || seen[off] || off >= len(b) {
 			return nil, errPDFSyntax
@@ -743,11 +746,14 @@ func openView(b []byte, budget *pdfBudget) (*pdfView, error) {
 		if sec.trailer["Encrypt"] != nil {
 			return nil, errPDFSyntax
 		}
-		if sec.stmStart != 0 {
-			if seen[sec.stmStart] {
+		for _, at := range []int{sec.start, sec.stmStart} {
+			if at == 0 {
+				continue
+			}
+			if starts[at] {
 				return nil, errPDFSyntax
 			}
-			seen[sec.stmStart] = true
+			starts[at] = true
 		}
 		prev, has := sec.trailer["Prev"]
 		if !has {
@@ -770,15 +776,17 @@ func openView(b []byte, budget *pdfBudget) (*pdfView, error) {
 	// Hybrid-ийн stream-д л бичигдсэн чөлөөт мөр нь хуучин хэсгийн ашиглагдаж буй объектыг нууж байвал
 	// уншигчид зөрнө: spec-ийн дагуу (энэ validator) null, mobile/Java reader хуучин объектыг уншина
 	// (stream-ийн free мөрийг алгасдаг). Аль нь ч «зөв» биш тул татгалзана (docs/specs/hybrid-xref.md §R4).
-	for i, sec := range v.sections {
+	older := map[int]bool{} // i-ээс хуучин хэсгүүдэд ашиглагдаж буй дугаарууд (хуучнаас шинэ рүү, шугаман)
+	for i := len(v.sections) - 1; i >= 0; i-- {
+		sec := v.sections[i]
 		for num := range sec.stmFree {
-			if from[num] != i {
-				continue
+			if from[num] == i && older[num] {
+				return nil, errPDFSyntax
 			}
-			for _, old := range v.sections[i+1:] {
-				if old.ents[num].inUse() {
-					return nil, errPDFSyntax
-				}
+		}
+		for num, e := range sec.ents {
+			if e.inUse() {
+				older[num] = true
 			}
 		}
 	}
@@ -789,8 +797,9 @@ func openView(b []byte, budget *pdfBudget) (*pdfView, error) {
 	if !ok {
 		return nil, errPDFSyntax
 	}
+	// ObjStm доторх объектын агуулагч ч мөн /Size-аас доош (R1); доторх дараалал < /N-ийг get() шалгана.
 	for num, e := range v.xref {
-		if e.inUse() && (int64(num) >= size || num == 0) {
+		if e.inUse() && (int64(num) >= size || num == 0) || e.kind == entComp && int64(e.off) >= size {
 			return nil, errPDFSyntax
 		}
 	}
@@ -879,7 +888,8 @@ func (v *pdfView) section(off int) (xrefSection, error) {
 // (ISO 32000-1 §7.5.8.4: хүснэгт эхэлж, хүснэгтэд байхгүй/чөлөөтэй дугаарыг stream-ээс). Дүрмүүд
 // (docs/specs/hybrid-xref.md):
 //   - /XRefStm нь эерэг бүхэл, файлын дотор, «N G obj» эхлэлтэй /Type /XRef stream руу заана (xrefStream-ийн
-//     бүх шалгалт); stream-ийн /Prev, /XRefStm-ийг тооцохгүй (spec);
+//     бүх шалгалт); stream-ийн толь зөвхөн hybridStmKeys (spec stream-ийн /Prev-ийг тооцдоггүй, pdf.js дагадаг —
+//     хүснэгтийн /Prev-тэй ижил л бол хоёулаа ижил гинж);
 //   - ижил дугаар хүснэгтэд БА stream-д ашиглагдаж буй бөгөөд мөр нь өөр (байрлал, үе, ObjStm/дотор
 //     дараалал) → татгалзана: 1.5-аас өмнөх ба орчин үеийн уншигч өөр объект харах «shadow»;
 //   - хүснэгтэд ашиглагдаж буй, stream-д чөлөөтэй → хүснэгтийнх (бүх уншигч ижил);
@@ -912,10 +922,14 @@ func (v *pdfView) hybrid(sec *xrefSection) error {
 		stm[int(num)] = e
 		return v.budget.node()
 	}
-	if _, err := v.xrefStream(p, set); err != nil {
+	sd, err := v.xrefStream(p, set)
+	if err != nil {
 		return err
 	}
-	sec.stmStart, sec.stmEnd, sec.stmFree = start, p.pos, map[int]bool{}
+	if !onlyKeys(sd, hybridStmKeys...) || sd["Prev"] != nil && !pdfEqual(sd["Prev"], sec.trailer["Prev"]) {
+		return errPDFSyntax
+	}
+	sec.stmStart, sec.stmFree = start, map[int]bool{}
 	for num, e := range stm {
 		t, inTable := sec.ents[num]
 		switch {
@@ -932,6 +946,10 @@ func (v *pdfView) hybrid(sec *xrefSection) error {
 	}
 	return nil
 }
+
+// hybridStmKeys — /XRefStm-ийн заасан stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд. /Root, /Info, /Encrypt, /ID … нь
+// trailer-ийн үүрэг (уншигч бүр өөрөөр сонгоно); /Prev нь pdf.js-д гинжийг өөрчилнө (хүснэгтийнхтэй ижил бол л).
+var hybridStmKeys = []string{"Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev"}
 
 // xrefStream — p-ийн байрлал дахь xref stream объект (/Type /XRef): мөр бүрийг set-ээр бүртгэж, толийг буцаана.
 func (v *pdfView) xrefStream(p *pdfParser, set func(int64, xrefEnt) error) (pdfDict, error) {
@@ -997,9 +1015,17 @@ func (v *pdfView) xrefStream(p *pdfParser, set func(int64, xrefEnt) error) (pdfD
 			switch kind {
 			case 0:
 				e = xrefEnt{kind: entFree}
+			// Хязгаар (docs/specs/hybrid-xref.md R1): үе ≤ 65535 (classic хүснэгттэй ижил), ObjStm-ийн дугаар ба доторх
+			// дараалал < maxObjectNumber — өөр уншигч 16/32 битээр тайрч өөр объект руу хүрэхгүй.
 			case 1:
+				if f3 > 65535 {
+					return nil, errPDFSyntax
+				}
 				e = useEnt(f2, f3)
 			case 2:
+				if f2 >= maxObjectNumber || f3 >= maxObjectNumber {
+					return nil, errPDFSyntax
+				}
 				e = xrefEnt{kind: entComp, off: f2, idx: f3}
 			default:
 				return nil, errPDFSyntax

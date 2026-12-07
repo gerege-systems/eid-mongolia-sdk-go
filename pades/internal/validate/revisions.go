@@ -60,8 +60,8 @@ import (
 //	             /DecodeParms, /Type-гүй). Эдгээр объект зөвхөн DSS-ийн бүтэц дотроос л заагдсан байх ёстой.
 //	xref/trailer шинэ хэсэг бүр гарын үсгийн мужийн ард; /Info суурийнхтай яг ижил (орхигдохгүй, нэмэгдэхгүй),
 //	             /ID-ийн эхний элемент ижил, /Size буураагүй, зөвхөн мэдэгдэж буй түлхүүр (/Encrypt болон
-//	             танихгүй түлхүүр үгүй). /XRefStm (hybrid) зөвхөн өргөн жагсаалтад: stream нь мужийн ард,
-//	             мөрүүд нь хүснэгтийн мөртэй ижил дүрмээр шалгагдана; profileOwnSigner-т үгүй.
+//	             танихгүй түлхүүр үгүй). /XRefStm (hybrid) зөвхөн гарын үсгийн мужийн дотор (суурь);
+//	             нэмэгдсэн хэсэгт аль ч профайл, аль ч алхамд үгүй (docs/specs/hybrid-xref.md §R5).
 //
 // Нэмэлт шалгуур:
 //   - суурьт ашиглагдаж байсан объект хожим чөлөөлөгдөөгүй (free), дугаар нь өөр утгаар дахин
@@ -639,20 +639,12 @@ func (c *classifier) structure() error {
 			if bytes.ContainsAny(c.fin.b[s.start:s.end], "\x00%") {
 				return errNotSignatureOnly
 			}
-			// Hybrid хэсэг (docs/specs/hybrid-xref.md §R5): stream нь мөн мужийн ард бичигдсэн шинэ объект
-			// (мужийн доторх хуучин xref stream руу заавал нуусан мөрүүдийг сэргээнэ), хатуу горимоор задарна.
-			// Манай signer (digitorus, mobile PdfIncremental) /XRefStm хэзээ ч бичдэггүй → own-д үгүй.
+			// Hybrid хэсэг (docs/specs/hybrid-xref.md §R5): гарын үсгийн дараа аль ч профайл, аль ч алхамд (own,
+			// DSS-only, хуримтлагдсан) үгүй. Манай signer (digitorus, mobile PdfIncremental) бичдэггүй, Acrobat LTV
+			// бичдэг гэх нотолгоо байхгүй; харин хүснэгтийн free мөр ба stream-ийн /Prev-ийг pdf.js spec-ээс өөрөөр
+			// уншдаг тул энд нээлттэй үлдээвэл shadow зам болно.
 			if s.stmStart != 0 {
-				if c.own || s.stmStart < c.end {
-					return errNotSignatureOnly
-				}
-				sp := c.fin.parser(s.stmStart)
-				sp.strict = true
-				if _, err := sp.indirect(nil); err != nil {
-					return err
-				}
-				spans = append(spans, [2]int{s.stmStart, s.stmEnd})
-				keys = append(keys, "XRefStm")
+				return errNotSignatureOnly
 			}
 		} else {
 			keys = append(keys, "Type", "W", "Index", "Length", "Filter", "DecodeParms")
@@ -688,7 +680,7 @@ func (c *classifier) structure() error {
 				if e.off < c.end || e.off >= len(c.fin.b) || c.fin.b[e.off] < '0' || c.fin.b[e.off] > '9' {
 					return errNotSignatureOnly
 				}
-				if e.off == s.start || s.stmStart != 0 && e.off == s.stmStart { // xref stream өөрийгөө бүртгэсэн
+				if e.off == s.start { // xref stream өөрийгөө бүртгэсэн
 					c.infra[num], c.xrefSelf[num] = true, true
 					continue
 				}

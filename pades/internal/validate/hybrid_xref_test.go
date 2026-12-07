@@ -12,7 +12,7 @@ import (
 
 const (
 	hybridBaseEnd   = 805  // 01-hybrid-base.pdf-ийн урт = 02-ийн гарын үсгийн revision-ий суурь
-	hybridSignedEnd = 1537 // 02-hybrid-signed-mobile.pdf-ийн урт = ByteRange-ийн төгсгөл
+	hybridSignedEnd = 1594 // 02-hybrid-signed-mobile.pdf-ийн урт = ByteRange-ийн төгсгөл
 )
 
 func hybridFixture(t *testing.T, name string) []byte {
@@ -52,6 +52,12 @@ func TestHybridXrefReject(t *testing.T) {
 		"05-hybrid-xrefstm-out-of-range.pdf",
 		"06-hybrid-xrefstm-not-xref.pdf",
 		"09-hybrid-stream-free-hides-older.pdf",
+		"10-hybrid-stm-beyond-size.pdf",
+		"11-hybrid-stm-prev.pdf",
+		"12-hybrid-stm-root.pdf",
+		"13-hybrid-xrefstm-alias.pdf",
+		"14-hybrid-stm-container-beyond-size.pdf",
+		"15-hybrid-stm-gen-overflow.pdf",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := openView(hybridFixture(t, name), newPDFBudget()); !errors.Is(err, errPDFSyntax) {
@@ -67,16 +73,27 @@ func TestHybridXrefMobileSignature(t *testing.T) {
 	if len(doc) != hybridSignedEnd || len(hybridFixture(t, "01-hybrid-base.pdf")) != hybridBaseEnd {
 		t.Fatal("fixture-ийн урт өөрчлөгдсөн: README ба тогтмолыг шинэчил")
 	}
-	if got := testRevisions(doc).later(hybridBaseEnd); !got.SignaturesOnly || got.Signatures != 1 {
-		t.Fatalf("авсан %+v", got)
+	revs := testRevisions(doc)
+	if got := revs.later(hybridBaseEnd); !got.SignaturesOnly || got.Signatures != 1 {
+		t.Fatalf("profileBroad: авсан %+v", got)
+	}
+	// prod (profileOwnSigner): mobile signer-ийн яг хэлбэр.
+	if got := revs.own.later(hybridBaseEnd); !got.SignaturesOnly || got.Signatures != 1 {
+		t.Fatalf("profileOwnSigner: авсан %+v", got)
 	}
 }
 
+// Гарын үсгийн дараах hybrid хэсэг аль ч профайлд өөрчлөлт (R5): 07 — зөвхөн stream-ээр 4-ийг солино (/Root ижил),
+// 08 — /XRefStm мужийн доторх хуучин stream руу.
 func TestHybridXrefLaterSections(t *testing.T) {
 	for _, name := range []string{"07-hybrid-later-modifies.pdf", "08-hybrid-later-xrefstm-into-signed.pdf"} {
 		t.Run(name, func(t *testing.T) {
-			if got := testRevisions(hybridFixture(t, name)).later(hybridSignedEnd); got != (LaterChanges{}) {
+			revs := testRevisions(hybridFixture(t, name))
+			if got := revs.later(hybridSignedEnd); got != (LaterChanges{}) {
 				t.Fatalf("өөрчлөлт гэж мэдээлэгдсэнгүй: %+v", got)
+			}
+			if got := revs.own.later(hybridSignedEnd); got != (LaterChanges{}) {
+				t.Fatalf("profileOwnSigner: %+v", got)
 			}
 		})
 	}

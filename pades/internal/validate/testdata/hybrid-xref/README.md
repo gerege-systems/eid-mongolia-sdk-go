@@ -12,11 +12,19 @@ Length 805 bytes.
 | File | Expected | Rule |
 |---|---|---|
 | `01-hybrid-base.pdf` | opens; object 5 = Helvetica font from ObjStm 6 | R1, R3 |
-| `02-hybrid-signed-mobile.pdf` | opens; changes after byte 805 = signatures only (1 signature). ByteRange `[0 942 1008 529]`, file length 1537 | R6 — exact shape of iOS/Android `PdfIncremental.finish` on a hybrid base |
+| `02-hybrid-signed-mobile.pdf` | opens; changes after byte 805 = signatures only (1 signature) in both the broad and the prod (own-signer) profile. ByteRange `[0 947 1013 581]`, file length 1594 | R6 — shape of iOS/Android `PadesSignature.prepare` + `PdfIncremental.finish` (invisible) on a hybrid base |
 | `03-hybrid-conflict.pdf` | reject (syntax): 5 in use in the table (direct Courier) and in the stream (ObjStm 6) | R2 |
 | `04-hybrid-same-entry.pdf` | opens: 4 in use in both with the identical entry | R2 |
 | `05-hybrid-xrefstm-out-of-range.pdf` | reject (syntax): `/XRefStm 99999999` | R1 |
 | `06-hybrid-xrefstm-not-xref.pdf` | reject (syntax): `/XRefStm` points at the content stream, not `/Type /XRef` | R1 |
-| `07-hybrid-later-modifies.pdf` | 02 + a later hybrid section whose stream alone replaces object 4: modification (not signatures-only) relative to byte 1537 | R5 |
-| `08-hybrid-later-xrefstm-into-signed.pdf` | 02 + a later section whose `/XRefStm` points back to the signed base stream: reject / modification relative to byte 1537 | R1, R5 |
+| `07-hybrid-later-modifies.pdf` | 02 + a later hybrid section (same `/Root`) whose stream alone replaces object 4: opens; modification (not signatures-only) relative to byte 1594 in every profile | R5 |
+| `08-hybrid-later-xrefstm-into-signed.pdf` | 02 + a later section whose `/XRefStm` points back to the signed base stream: reject (syntax; same stream claimed twice) | R1, R5 |
 | `09-hybrid-stream-free-hides-older.pdf` | reject (syntax): a later hybrid stream marks 4 free (table silent) while the older section has 4 in use | R4 |
+| `10-hybrid-stm-beyond-size.pdf` | reject (syntax): the stream lists id 9 in use, trailer `/Size 8` | R1 |
+| `11-hybrid-stm-prev.pdf` | reject (syntax): the stream dictionary has `/Prev 0`, the table has none | R1 |
+| `12-hybrid-stm-root.pdf` | reject (syntax): the stream dictionary has `/Root` | R1 |
+| `13-hybrid-xrefstm-alias.pdf` | reject (syntax): a second section's `/XRefStm` is the base stream offset − 1 (same object after whitespace) | R1 |
+| `14-hybrid-stm-container-beyond-size.pdf` | reject (syntax): object 5 in ObjStm 99, container ≥ `/Size 8` | R1 bounds |
+| `15-hybrid-stm-gen-overflow.pdf` | reject (syntax): stream row generation 70000 (`/W [1 4 3]`) > 65535 | R1 bounds |
+
+Signer readers (iOS `PdfReader`, Android `PdfReader`, Java port): open 01, 02, 04, 07; refuse every other file.
