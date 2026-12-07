@@ -658,7 +658,7 @@ func TestLaterChangesXrefTricks(t *testing.T) {
 		// Суурийн xref-ийг алгассан гинж (/Prev-гүй шинэ xref нь ганцаараа).
 		"хоосон revision (хяналт биш: /Info нэмсэн)": tail("", "", "/Size 40/Info 9 0 R"),
 		"шифрлэлт нэмсэн":                            tail("", "", "/Size 40/Encrypt 9 0 R"),
-		"hybrid XRefStm":                             tail("", "", "/Size 40/XRefStm 10"),
+		"hybrid XRefStm xref stream биш байт руу":    tail("", "", "/Size 40/XRefStm 10"),
 		"төгсгөлд хог":                               append(tail("", "", "/Size 40"), "% нэмэлт\n"...),
 	}
 	for name, doc := range cases {
