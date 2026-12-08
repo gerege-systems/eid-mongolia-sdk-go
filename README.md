@@ -20,7 +20,7 @@ TypeScript хувилбартай ([gerege-systems/eid-mongolia-sdk](https://git
 ## Суулгах
 
 ```bash
-go get github.com/gerege-systems/eid-mongolia-sdk-go@v0.34.0
+go get github.com/gerege-systems/eid-mongolia-sdk-go@v0.35.0
 ```
 
 `pades` нь засвартай PDF задлагчийг (`github.com/gerege-systems/pdf`) шууд импортлодог тул `replace` хэрэггүй.
@@ -518,50 +518,9 @@ desktop дээр цуцалсан ч иргэн утсаараа баталба�
 `/token/auth/*` нь `/.well-known/eid`-ийн `endpoints.token.auth_challenge` / `auth_verify`-д жагсаагдсан (AUTH эрх) —
 гэрээний тест бусад route-ийн адил шалгана.
 
-### 3.8. Гарын үсэгтэй файлыг имэйлээр — `c.Share` (`SIGN` эрх)
+### 3.8. Гарын үсэгтэй файлыг имэйлээр — устсан (v0.35.0)
 
-Гарын үсэг зурсан PDF-ээ дараагийн гарын үсэг зурагч / хүлээн авагч руу хавсралтаар илгээнэ (`POST /share`). CA файлыг
-**хадгалахгүй**: eID-ийн хүчинтэй гарын үсэгтэй эсэхийг шалгаад илгээж, хаяна. Хүлээн авагч бүрт тусдаа имэйл.
-
-> CA дээр үргэлж асаалттай (2026-10-16-наас туг байхгүй). Хязгаар, квотыг `c.ShareInfo(ctx)`-ээс уншина;
-> `Enabled` false бол имэйлийн үйлчилгээ түр тохируулагдаагүй (503).
-
-```go
-info, err := c.ShareInfo(ctx) // Enabled, MaxFileBytes, MaxRecipients, Quota{PerRPHour, PerRPDay, PerRecipientDay}, …
-if err == nil && info.Enabled {
-	res, err := c.Share(ctx, eid.ShareRequest{
-		File:     signedPDF,                // ≤ 3 080 192 байт, eID-ийн хүчинтэй гарын үсэгтэй PDF
-		Filename: "гэрээ.pdf",              // .pdf өргөтгөлтэй; "" = document.pdf
-		To:       []string{"next@example.mn"}, // 1–5, давхардалгүй
-		Subject:  "Гэрээ — гарын үсэг",      // ≤ 150; CA «‹RP нэр›: …» угтвар тавина
-		Message:  "Хоёр дахь гарын үсгийг зурна уу", // ≤ 1000
-		Lang:     "mn",                      // mn | en
-	})
-	var se *eid.ShareError
-	switch {
-	case errors.As(err, &se) && se.Code == eid.CodeMailFailed:
-		// se.Recipients[i] == eid.ShareRecipientFailed — зөвхөн тэднийг дахин илгээ
-	case errors.As(err, &se) && se.Code == eid.CodeFileNotSigned:
-		// se.Reason: eid.ShareReasonNoSignature | ShareReasonInvalid | ShareReasonUntrusted
-	case err == nil:
-		_ = res.DocID // CA-д бүртгэлтэй бол (имэйлд verify холбоос)
-	}
-}
-```
-
-| HTTP | `ShareError.Code` | Тайлбар |
-|---|---|---|
-| 400 | `REQUEST_INVALID`, `FILE_EMPTY`, `RECIPIENT_REQUIRED`, `TOO_MANY_RECIPIENTS`, `RECIPIENT_INVALID`, `RECIPIENT_DUPLICATE` | талбарын алдаа |
-| 413 | `FILE_TOO_LARGE` | файл / имэйл хязгаараас их |
-| 415 | `FILE_TYPE_NOT_SUPPORTED` | PDF биш (өргөтгөл, Content-Type, `%PDF-` гурвуулаа таарна) |
-| 422 | `FILE_NOT_SIGNED` | `.Reason`: `no_signature` \| `invalid` \| `untrusted` |
-| 429 | `RATE_LIMITED` | квот; `.RetryAfter`, `.Retryable()` |
-| 502 | `MAIL_FAILED` | `.Sent`, `.Failed`, `.Recipients` (`To`-гийн дарааллаар `sent` \| `failed`) |
-| 503 | `MAIL_UNAVAILABLE`, `VALIDATOR_UNAVAILABLE`, `VALIDATOR_BUSY` (`SHARE_DISABLED` — хуучин CA) | тохиргоо / ачаалал (`VALIDATOR_*` — Retry-After) |
-
-401 → `*eid.AuthenticationError`, 403 (SIGN эрхгүй, IP/mTLS) → `*eid.ForbiddenError`. Квот: RP тутам цагт 300 / өдөрт 3000
-хүсэлт, хүлээн авагч тутам өдөрт 10 имэйл (бодит утгыг `ShareInfo().Quota`-аас). Хугацаа `DefaultShareTimeout` (150 с);
-ctx-ийн deadline богино бол тэр нь ялна.
+`c.Share`, `c.ShareInfo`, `*eid.ShareError` v0.35.0-д хасагдсан: CA-ийн `POST /share` үйлчилгээ 2026-12-08-нд устсан (404).
 
 ### 3.9. «Миний QR» — биечлэн шалгах (`c.QR`, v0.21.0)
 
@@ -860,7 +819,6 @@ if errors.Is(err, eid.ErrSealServiceDisabled) {
 | `*eid.AuthenticationError` | 401 — API secret буруу/байхгүй; CA-ийн JSON бол `.Code`/`.Message`, proxy-ийнх бол хоосон (`.Body`, `.Header`) |
 | `*eid.ForbiddenError` | 403 — IP allowlist / mTLS / RP-ийн эрх; `OnBehalfOf` татгалзвал `.Code` |
 | `eid.ErrNoSigningCertificate` / `ErrCertChoiceInvalid` / `ErrRequestInvalid` | `errors.Is` — `*eid.APIError`-ийн `Code` (409 `NO_SIGNING_CERTIFICATE`, 409 `CERT_CHOICE_INVALID`, 400 `REQUEST_INVALID`) |
-| `*eid.ShareError` | `Share`-ийн 4xx/5xx (401/403-аас бусад) — `.Code`, `.Reason` (422), `.Sent`/`.Failed`/`.Recipients` (502); `Unwrap` → `*eid.APIError` |
 | `*eid.APIError` | бусад HTTP алдаа (`.Status`, `.Body`, `.Code`, `.RetryAfter`, `.Header`, `.Retryable()` — ж: 404 `ORG_NOT_FOUND`) |
 | `*eid.ResponseTooLargeError` | хариу SDK-ийн хязгаараас их (JSON 4 MiB) — `.Op`, `.Limit` |
 | `*eid.NetworkError` | сүлжээ / timeout (`.Timeout`, `Unwrap` → `context.DeadlineExceeded` г.м.); `.Op`-д иргэний дугаар `…` болно |

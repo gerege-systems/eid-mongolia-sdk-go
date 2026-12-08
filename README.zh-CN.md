@@ -20,7 +20,7 @@
 ## 安装
 
 ```bash
-go get github.com/gerege-systems/eid-mongolia-sdk-go@v0.34.0
+go get github.com/gerege-systems/eid-mongolia-sdk-go@v0.35.0
 ```
 
 `pades` 直接导入已打补丁的 PDF 解析器（`github.com/gerege-systems/pdf`），因此不需要 `replace`。
@@ -517,50 +517,9 @@ who, err := c.Token.AuthVerify(ctx, ch, authCertDER, rs)
 `/token/auth/*` 已列入 `/.well-known/eid` 的 `endpoints.token.auth_challenge` / `auth_verify`（AUTH 权限）——
 合约测试会像检查其他 route 一样检查它。
 
-### 3.8. 通过电子邮件发送已签名文件——`c.Share`（`SIGN` 权限）
+### 3.8. 通过电子邮件发送已签名文件——已移除（v0.35.0）
 
-将您已签名的 PDF 作为附件发送给下一位签名人 / 收件人（`POST /share`）。CA **不会保存**该文件：它会检查
-文件是否带有有效的 eID 签名，发送后即丢弃。每位收件人收到单独的一封邮件。
-
-> 在 CA 上始终开启（自 2026-10-16 起不再有开关）。限制和配额请从 `c.ShareInfo(ctx)` 读取；
-> 若 `Enabled` 为 false，则邮件服务暂未配置（503）。
-
-```go
-info, err := c.ShareInfo(ctx) // Enabled, MaxFileBytes, MaxRecipients, Quota{PerRPHour, PerRPDay, PerRecipientDay}, …
-if err == nil && info.Enabled {
-	res, err := c.Share(ctx, eid.ShareRequest{
-		File:     signedPDF,                // ≤ 3 080 192 字节，带有效 eID 签名的 PDF
-		Filename: "合同.pdf",              // 须带 .pdf 扩展名；"" = document.pdf
-		To:       []string{"next@example.mn"}, // 1–5 个，不可重复
-		Subject:  "合同——签名",      // ≤ 150; CA 会添加“‹RP 名称›: …”前缀
-		Message:  "请添加第二个签名", // ≤ 1000
-		Lang:     "mn",                      // mn | en
-	})
-	var se *eid.ShareError
-	switch {
-	case errors.As(err, &se) && se.Code == eid.CodeMailFailed:
-		// se.Recipients[i] == eid.ShareRecipientFailed——仅向这些收件人重新发送
-	case errors.As(err, &se) && se.Code == eid.CodeFileNotSigned:
-		// se.Reason: eid.ShareReasonNoSignature | ShareReasonInvalid | ShareReasonUntrusted
-	case err == nil:
-		_ = res.DocID // 若已在 CA 登记（邮件中会带 verify 链接）
-	}
-}
-```
-
-| HTTP | `ShareError.Code` | 说明 |
-|---|---|---|
-| 400 | `REQUEST_INVALID`, `FILE_EMPTY`, `RECIPIENT_REQUIRED`, `TOO_MANY_RECIPIENTS`, `RECIPIENT_INVALID`, `RECIPIENT_DUPLICATE` | 字段错误 |
-| 413 | `FILE_TOO_LARGE` | 文件 / 邮件超过限制 |
-| 415 | `FILE_TYPE_NOT_SUPPORTED` | 不是 PDF（扩展名、Content-Type、`%PDF-` 三者必须一致） |
-| 422 | `FILE_NOT_SIGNED` | `.Reason`：`no_signature` \| `invalid` \| `untrusted` |
-| 429 | `RATE_LIMITED` | 配额；`.RetryAfter`、`.Retryable()` |
-| 502 | `MAIL_FAILED` | `.Sent`、`.Failed`、`.Recipients`（按 `To` 的顺序为 `sent` \| `failed`） |
-| 503 | `MAIL_UNAVAILABLE`、`VALIDATOR_UNAVAILABLE`、`VALIDATOR_BUSY`（`SHARE_DISABLED`——旧版 CA） | 配置 / 负载（`VALIDATOR_*`——Retry-After） |
-
-401 → `*eid.AuthenticationError`，403（没有 SIGN 权限、IP/mTLS）→ `*eid.ForbiddenError`。配额：每个 RP 每小时 300 / 每天 3000
-次请求，每位收件人每天 10 封邮件（实际值请取自 `ShareInfo().Quota`）。超时为 `DefaultShareTimeout`（150 s）；
-若 ctx 的 deadline 更短，则以其为准。
+`c.Share`、`c.ShareInfo` 和 `*eid.ShareError` 已在 v0.35.0 中移除：CA 已于 2026-12-08 移除其 `POST /share` 服务（404）。
 
 ### 3.9. “我的 QR”——当面验证（`c.QR`，v0.21.0）
 
@@ -858,7 +817,6 @@ if errors.Is(err, eid.ErrSealServiceDisabled) {
 | `*eid.AuthenticationError` | 401——API secret 错误/缺失；若为 CA 的 JSON 则有 `.Code`/`.Message`，若为 proxy 的则为空（`.Body`、`.Header`） |
 | `*eid.ForbiddenError` | 403——IP allowlist / mTLS / RP 的权限；`OnBehalfOf` 被拒绝时有 `.Code` |
 | `eid.ErrNoSigningCertificate` / `ErrCertChoiceInvalid` / `ErrRequestInvalid` | `errors.Is`——`*eid.APIError` 的 `Code`（409 `NO_SIGNING_CERTIFICATE`、409 `CERT_CHOICE_INVALID`、400 `REQUEST_INVALID`） |
-| `*eid.ShareError` | `Share` 的 4xx/5xx（401/403 除外）——`.Code`、`.Reason`（422）、`.Sent`/`.Failed`/`.Recipients`（502）；`Unwrap` → `*eid.APIError` |
 | `*eid.APIError` | 其他 HTTP 错误（`.Status`、`.Body`、`.Code`、`.RetryAfter`、`.Header`、`.Retryable()`——如 404 `ORG_NOT_FOUND`） |
 | `*eid.ResponseTooLargeError` | 响应超过 SDK 限制（JSON 4 MiB）——`.Op`、`.Limit` |
 | `*eid.NetworkError` | 网络 / 超时（`.Timeout`，`Unwrap` → `context.DeadlineExceeded` 等）；`.Op` 中公民的号码会被替换为 `…` |
