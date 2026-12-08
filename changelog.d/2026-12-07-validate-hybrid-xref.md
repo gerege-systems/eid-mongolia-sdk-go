@@ -14,5 +14,5 @@
 - **Яагаад:** Office-ийн hybrid файлууд хүчинтэй боловч shadow (уншигч бүр өөр объект харах) нээхгүй байх; CA
   validator-тэй ижил дүн.
 - **Хаана:** `pades/internal/validate/pdfobj.go` (`hybrid`, `xrefStream`, `openView`), `revisions.go` (`structure`),
-  `hybrid_xref_test.go`, `revisions_test.go`, `testdata/hybrid-xref/` (CA-ийн 01–30 fixture, README, gen.py байт-ижлээр).
+  `hybrid_xref_test.go`, `revisions_test.go`, `pades/revocation_test.go` (`structureRejects`: 22), `testdata/hybrid-xref/` (CA-ийн 01–30 fixture, README, gen.py байт-ижлээр).
 - **Шалгасан:** PR-ийн CI (`test`, `lint`, `fuzz`, `changelog`); локалд зөвхөн `gofmt -l` ба fixture-ийн `cmp`.
