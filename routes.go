@@ -108,3 +108,6 @@ func checkPathParams(path string) error {
 	}
 	return nil
 }
+
+// discoveryPath — /.well-known/eid (RP-API action route биш; auth, token-ийн discovery уншилт).
+const discoveryPath = "/.well-known/eid"
