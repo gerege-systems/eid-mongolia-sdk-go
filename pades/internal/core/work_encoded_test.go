@@ -69,8 +69,7 @@ func zstream(dict string, z []byte) string {
 // Shape B: an object stream whose encoded input (2 MiB of empty stored blocks) is far larger than its output. The
 // input is charged as read when the stream is decoded — once: the library keeps the decoded stream, so ten lookups add
 // ten small parses (the pre-v0.1.5 meter charged every lookup the whole input, because the library inflated it again).
-// Opening (pdfwork.OpenStrict) also reads the whole file once for the xref check. A read budget below the input refuses
-// the first lookup.
+// A read budget below the input refuses the first lookup.
 func TestWorkObjStmEncodedLargerThanDecoded(t *testing.T) {
 	const pad = 2 << 20
 	data := "2 0 << /Type /Pages /Kids [] /Count 0 >>"
@@ -87,11 +86,10 @@ func TestWorkObjStmEncodedLargerThanDecoded(t *testing.T) {
 			t.Fatalf("member not read: %v", v)
 		}
 	}
-	file := int64(len(doc)) // the xref check at open
-	if b.Read() < file+pad || b.Read() > file+pad+64<<10 || b.Decoded() > 4<<10 {
-		t.Errorf("10 lookups: read %d (want the file once + the input once, %d…%d), decoded %d", b.Read(), file+pad, file+pad+64<<10, b.Decoded())
+	if b.Read() < pad || b.Read() > pad+64<<10 || b.Decoded() > 4<<10 {
+		t.Errorf("10 lookups: read %d (want the input once, %d…%d), decoded %d", b.Read(), pad, pad+64<<10, b.Decoded())
 	}
-	if _, err := pageCount(openWork(t, doc, limits(file+pad+64<<10, pdfwork.MaxDecoded))); err != nil {
+	if _, err := pageCount(openWork(t, doc, limits(pad+64<<10, pdfwork.MaxDecoded))); err != nil {
 		t.Fatalf("walk within the input once: %v", err)
 	}
 	err := func() (err error) {
@@ -100,15 +98,12 @@ func TestWorkObjStmEncodedLargerThanDecoded(t *testing.T) {
 				err = fmt.Errorf("%w: %v", ErrPDF, r)
 			}
 		}()
-		inc, err := openIncrementalB(doc, limits(pad/2, pdfwork.MaxDecoded)) // the xref check reads the file: open refuses
-		if err != nil {
-			return err
-		}
+		inc := openWork(t, doc, limits(pad/2, pdfwork.MaxDecoded))
 		inc.rdr.Resolve(p, p)
 		return nil
 	}()
 	if !workLimit(err) {
-		t.Errorf("open or one lookup over a read budget of half the input: %v", err)
+		t.Errorf("one lookup over a read budget of half the input: %v", err)
 	}
 }
 

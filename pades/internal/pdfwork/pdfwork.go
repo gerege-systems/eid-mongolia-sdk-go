@@ -92,21 +92,24 @@ func CheckRead(err error) {
 // Open — a library reader over doc whose work is charged to b. It may panic (the library does); callers recover. A
 // limit passed while opening panics with the *pdf.BudgetError, as a later lookup would. The validator reads through
 // Open: its own xref rules (validate.openView) decide what it rejects, as in the CA.
-func Open(doc []byte, b *Budget) (*pdf.Reader, error) { return open(doc, b, false) }
-
-// OpenStrict — Open with the library's StrictXref: a file whose cross-reference the e-ID validator rejects
-// (ca-eidmongolia-mn docs/specs/hybrid-xref.md) does not open. The signer's base reader (core) uses it, so Prepare
-// and Seal refuse what the validator rejects, as the TS/.NET/Java SDKs do. The check reads the whole file once more
-// (charged to b).
-func OpenStrict(doc []byte, b *Budget) (*pdf.Reader, error) { return open(doc, b, true) }
-
-func open(doc []byte, b *Budget, strict bool) (*pdf.Reader, error) {
-	r, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: b, MaxObjStmCache: MaxObjStmCache, StrictXref: strict})
+func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
+	r, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: b, MaxObjStmCache: MaxObjStmCache})
 	if err != nil {
 		CheckRead(err)
 		return nil, err
 	}
 	return r, nil
+}
+
+// OpenStrict — Open after the library's StrictXref check: a file whose cross-reference the e-ID validator rejects
+// (ca-eidmongolia-mn docs/specs/hybrid-xref.md) does not open. The signer's base reader (core) uses it, so Prepare
+// and Seal refuse what the validator rejects, as the TS/.NET/Java SDKs do. The check runs on a reader of its own over
+// a fresh budget (one read of the file plus the xref sections), so b meters the operation's reads as before.
+func OpenStrict(doc []byte, b *Budget) (*pdf.Reader, error) {
+	if _, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: NewBudget(), StrictXref: true}); err != nil {
+		return nil, err
+	}
+	return Open(doc, b)
 }
 
 // refsInto — v (a raw value: a stream's header, dictionaries and arrays in it, depth ≤ 32) holds a reference to an
