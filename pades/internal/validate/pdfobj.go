@@ -850,6 +850,11 @@ func (v *pdfView) section(off int) (xrefSection, error) {
 					o > uint64(len(p.b)) || g > 65535 {
 					return sec, errPDFSyntax
 				}
+				// Объект 0 (R8): pdf.js 0-ийн free биш мөрөөр «unexpected first object» гэж тэр хэсгийн trailer, /Prev-ийг
+				// алдаж бүтэн скан руу орно; «1 N» subsection-ий эхний мөр free бол 0-ээс эхэлсэн гэж дугаарлана.
+				if first+i == 0 && row[17] != 'f' || first == 1 && i == 0 && row[17] == 'f' {
+					return sec, errPDFSyntax
+				}
 				var e xrefEnt
 				switch row[17] {
 				case 'n':
@@ -893,8 +898,8 @@ func (v *pdfView) section(off int) (xrefSection, error) {
 //   - ижил дугаар хүснэгтэд БА stream-д ашиглагдаж буй бөгөөд мөр нь өөр (байрлал, үе, ObjStm/дотор
 //     дараалал) → татгалзана: 1.5-аас өмнөх ба орчин үеийн уншигч өөр объект харах «shadow»;
 //   - хүснэгтэд ашиглагдаж буй, stream-д чөлөөтэй → хүснэгтийнх (бүх уншигч ижил);
-//   - хүснэгтэд чөлөөтэй/байхгүй, stream-д ашиглагдаж буй → stream-ийнх (spec-ийн зориулалт: ObjStm доторх
-//     объектыг хуучин уншигчаас нуух);
+//   - хүснэгтэд чөлөөтэй (f / n байрлал 0), stream-д ашиглагдаж буй → татгалзана (pdf.js free-г сонгоно);
+//   - хүснэгтэд байхгүй, stream-д ашиглагдаж буй → stream-ийнх (Word: hybrid хэсгийн хүснэгт хоосон);
 //   - хүснэгтэд байхгүй, stream-д чөлөөтэй → чөлөөтэй (stmFree; openView хуучин объект нуухыг татгалзана).
 func (v *pdfView) hybrid(sec *xrefSection) error {
 	x, has := sec.trailer["XRefStm"]
@@ -926,7 +931,16 @@ func (v *pdfView) hybrid(sec *xrefSection) error {
 	if err != nil {
 		return err
 	}
-	if !onlyKeys(sd, hybridStmKeys...) || sd["Prev"] != nil && !pdfEqual(sd["Prev"], sec.trailer["Prev"]) {
+	if !onlyKeys(sd, hybridStmKeys...) {
+		return errPDFSyntax
+	}
+	for _, k := range []string{"Prev", "Root", "Info", "ID"} {
+		if sd[k] != nil && !pdfEqual(sd[k], sec.trailer[k]) {
+			return errPDFSyntax
+		}
+	}
+	ss, _ := sd["Size"].(int64) // xrefStream: бүхэл ≥ 0
+	if ts, ok := sec.trailer["Size"].(int64); !ok || ss > ts {
 		return errPDFSyntax
 	}
 	sec.stmStart, sec.stmFree = start, map[int]bool{}
@@ -937,6 +951,10 @@ func (v *pdfView) hybrid(sec *xrefSection) error {
 			if e.inUse() && e != t {
 				return errPDFSyntax
 			}
+		case inTable && e.inUse():
+			// Хүснэгт free (f / n байрлал 0), stream ашиглагдаж буй: spec stream-ийг, pdf.js (`??=`, хүснэгт эхэлж)
+			// free-г сонгоно — нэг хэсэг доторх зөрөө (R2). Word-ийн hybrid хэсгийн хүснэгт хоосон тул хамаарахгүй.
+			return errPDFSyntax
 		case e.inUse():
 			sec.ents[num] = e
 		case !inTable:
@@ -947,9 +965,10 @@ func (v *pdfView) hybrid(sec *xrefSection) error {
 	return nil
 }
 
-// hybridStmKeys — /XRefStm-ийн заасан stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд. /Root, /Info, /Encrypt, /ID … нь
-// trailer-ийн үүрэг (уншигч бүр өөрөөр сонгоно); /Prev нь pdf.js-д гинжийг өөрчилнө (хүснэгтийнхтэй ижил бол л).
-var hybridStmKeys = []string{"Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev"}
+// hybridStmKeys — /XRefStm-ийн заасан stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд. /Prev /Root /Info /ID нь тухайн
+// хэсгийн trailer-ийнхтэй яг ижил байх ёстой (Word хуулдаг; /Prev-ийг pdf.js дагадаг), /Size нь trailer-ийнхээс
+// их биш (Word нэгээр бага бичдэг). /Encrypt г.м. бусад түлхүүр үгүй.
+var hybridStmKeys = []string{"Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev", "Root", "Info", "ID"}
 
 // xrefStream — p-ийн байрлал дахь xref stream объект (/Type /XRef): мөр бүрийг set-ээр бүртгэж, толийг буцаана.
 func (v *pdfView) xrefStream(p *pdfParser, set func(int64, xrefEnt) error) (pdfDict, error) {
@@ -1011,6 +1030,9 @@ func (v *pdfView) xrefStream(p *pdfParser, set func(int64, xrefEnt) error) (pdfD
 				kind = field(width[0])
 			}
 			f2, f3 := field(width[1]), field(width[2])
+			if first+j == 0 && kind != 0 { // объект 0 зөвхөн free (R8)
+				return nil, errPDFSyntax
+			}
 			var e xrefEnt
 			switch kind {
 			case 0:
@@ -1134,7 +1156,8 @@ func (v *pdfView) length(r pdfRef) (int64, error) {
 }
 
 func (v *pdfView) objStm(num int) (*objStm, error) {
-	if v.xref[num].kind != entUse {
+	// Агуулагч нь шууд, үе 0 (R8): pdf.js (ба mobile) ObjStm-ийг үргэлж «num 0 R»-ээр татна.
+	if v.xref[num].kind != entUse || v.xref[num].gen != 0 {
 		return nil, errPDFSyntax
 	}
 	o, err := v.get(num)

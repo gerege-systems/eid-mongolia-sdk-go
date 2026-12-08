@@ -11,8 +11,8 @@ import (
 // Fixture-ууд testdata/hybrid-xref/ (README.md-д хүлээгдэх дүн; бусад SDK ижил файлыг хуулна).
 
 const (
-	hybridBaseEnd   = 805  // 01-hybrid-base.pdf-ийн урт = 02-ийн гарын үсгийн revision-ий суурь
-	hybridSignedEnd = 1594 // 02-hybrid-signed-mobile.pdf-ийн урт = ByteRange-ийн төгсгөл
+	hybridBaseEnd   = 1256 // 01-hybrid-base.pdf-ийн урт = 02-ийн гарын үсгийн revision-ий суурь
+	hybridSignedEnd = 2140 // 02-hybrid-signed-mobile.pdf-ийн урт = ByteRange-ийн төгсгөл
 )
 
 func hybridFixture(t *testing.T, name string) []byte {
@@ -25,6 +25,9 @@ func hybridFixture(t *testing.T, name string) []byte {
 }
 
 func TestHybridXrefOpen(t *testing.T) {
+	if _, err := openView(hybridFixture(t, "24-plain-valid.pdf"), newPDFBudget()); err != nil {
+		t.Fatalf("24-plain-valid.pdf: %v", err)
+	}
 	for _, name := range []string{"01-hybrid-base.pdf", "02-hybrid-signed-mobile.pdf", "04-hybrid-same-entry.pdf"} {
 		t.Run(name, func(t *testing.T) {
 			v, err := openView(hybridFixture(t, name), newPDFBudget())
@@ -58,6 +61,19 @@ func TestHybridXrefReject(t *testing.T) {
 		"13-hybrid-xrefstm-alias.pdf",
 		"14-hybrid-stm-container-beyond-size.pdf",
 		"15-hybrid-stm-gen-overflow.pdf",
+		"16-hybrid-stm-duplicate-row.pdf",
+		"17-hybrid-table-duplicate-row.pdf",
+		"18-plain-inuse-beyond-size.pdf",
+		"19-hybrid-same-section-free.pdf",
+		"20-hybrid-stm-size-above-trailer.pdf",
+		"21-plain-encrypt-older-section.pdf",
+		"22-plain-startxref-outside-1024.pdf",
+		"23-plain-junk-after-eof.pdf",
+		"25-plain-obj0-in-use.pdf",
+		"26-hybrid-stm-obj0-type1.pdf",
+		"27-plain-subsection-1-free.pdf",
+		"29-hybrid-stm-indirect-length.pdf",
+		"30-plain-size-real.pdf",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := openView(hybridFixture(t, name), newPDFBudget()); !errors.Is(err, errPDFSyntax) {
@@ -96,5 +112,32 @@ func TestHybridXrefLaterSections(t *testing.T) {
 				t.Fatalf("profileOwnSigner: %+v", got)
 			}
 		})
+	}
+}
+
+// R8: prod профайлд гарын үсгийн дараах (DSS-only) алхам Catalog-ийг ObjStm дотор бичихгүй. Хяналт: ижил алхам шууд
+// Catalog-тай бол зөвшөөрөгдөнө (TestOwnSignerProfile-ийн «зөвхөн DSS» кейс).
+func TestOwnProfileCompressedCatalogAfterSignature(t *testing.T) {
+	base := shadowBase(nil)
+	cat := "<</Type/Catalog/Pages 2 0 R/DSS<</Certs[23 0 R]>>>>"
+	direct := appendRev(t, base, rev{objs: map[int]string{22: cat, 23: stream("", "DER")}, root: 22})
+	if got := newRevisions(direct, knownSignatures(direct), profileOwnSigner).later(int64(len(base))); got != (LaterChanges{true, 0, false}) {
+		t.Fatalf("хяналт (шууд Catalog): %+v", got)
+	}
+	packed := appendRev(t, base, rev{objs: map[int]string{23: stream("", "DER")}, compressed: map[int]string{22: cat}, root: 22})
+	if got := newRevisions(packed, knownSignatures(packed), profileOwnSigner).later(int64(len(base))); got != (LaterChanges{}) {
+		t.Fatalf("ObjStm доторх Catalog зөвшөөрөгдлөө: %+v", got)
+	}
+	t.Logf("profileBroad (шахалтыг зөвшөөрдөг): %+v", newRevisions(packed, knownSignatures(packed), profileBroad).later(int64(len(base))))
+}
+
+// R8: ObjStm-ийн агуулагч үе 0 байх ёстой — файл нээгдэнэ, харин 5-ыг уншихад алдаа (mobile ижил).
+func TestHybridXrefObjStmContainerGeneration(t *testing.T) {
+	v, err := openView(hybridFixture(t, "28-hybrid-objstm-gen1.pdf"), newPDFBudget())
+	if err != nil {
+		t.Fatalf("openView: %v", err)
+	}
+	if _, err := v.deref(pdfRef{num: 5}); err == nil {
+		t.Fatal("үе 1-тэй ObjStm-оос объект уншигдлаа")
 	}
 }

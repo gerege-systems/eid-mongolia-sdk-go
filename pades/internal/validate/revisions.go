@@ -908,6 +908,13 @@ func (c *classifier) catalog() error {
 	if err != nil {
 		return err
 	}
+	// prod профайлд гарын үсгийн дараа Catalog ObjStm руу шилжихгүй/шинээр орохгүй (R8): манай signer, LTV алхам
+	// Catalog-ийг шууд объектоор бичдэг; шахсан Catalog нь ObjStm-ийн задлалтаас хамаарсан шинэ зам нээнэ.
+	if c.ownProfile {
+		if fe := c.fin.xref[fr.num]; fe.kind == entComp && fe != c.base.xref[br.num] {
+			return errNotSignatureOnly
+		}
+	}
 	fc, ok1 := fo.(pdfDict)
 	bc, ok2 := bo.(pdfDict)
 	// /Extensions-ийг манай signer хэзээ ч өөрчилдөггүй тул аливаа өөрчлөлтийг нь зөвшөөрөхгүй.
