@@ -61,7 +61,7 @@ func openIncrementalB(base []byte, b *pdfwork.Budget) (inc *incremental, err err
 			inc, err = nil, fmt.Errorf("%w: %v", ErrPDF, r)
 		}
 	}()
-	rdr, err := pdfwork.Open(base, b)
+	rdr, err := pdfwork.OpenStrict(base, b) // the validator's xref rules: the signer refuses what it rejects
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPDF, err)
 	}

@@ -90,11 +90,18 @@ func CheckRead(err error) {
 }
 
 // Open — a library reader over doc whose work is charged to b. It may panic (the library does); callers recover. A
-// limit passed while opening panics with the *pdf.BudgetError, as a later lookup would. StrictXref: a file whose
-// cross-reference the e-ID validator rejects (ca-eidmongolia-mn docs/specs/hybrid-xref.md) does not open, so the
-// signer refuses it as the TS/.NET/Java SDKs do (the library's default stays off).
-func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
-	r, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: b, MaxObjStmCache: MaxObjStmCache, StrictXref: true})
+// limit passed while opening panics with the *pdf.BudgetError, as a later lookup would. The validator reads through
+// Open: its own xref rules (validate.openView) decide what it rejects, as in the CA.
+func Open(doc []byte, b *Budget) (*pdf.Reader, error) { return open(doc, b, false) }
+
+// OpenStrict — Open with the library's StrictXref: a file whose cross-reference the e-ID validator rejects
+// (ca-eidmongolia-mn docs/specs/hybrid-xref.md) does not open. The signer's base reader (core) uses it, so Prepare
+// and Seal refuse what the validator rejects, as the TS/.NET/Java SDKs do. The check reads the whole file once more
+// (charged to b).
+func OpenStrict(doc []byte, b *Budget) (*pdf.Reader, error) { return open(doc, b, true) }
+
+func open(doc []byte, b *Budget, strict bool) (*pdf.Reader, error) {
+	r, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: b, MaxObjStmCache: MaxObjStmCache, StrictXref: strict})
 	if err != nil {
 		CheckRead(err)
 		return nil, err
