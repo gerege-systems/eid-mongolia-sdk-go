@@ -517,50 +517,9 @@ returns `eid.ErrAppTransactionTooLarge`. Sending the field to an older CA (`Cert
 `/token/auth/*` is listed in `/.well-known/eid`'s `endpoints.token.auth_challenge` / `auth_verify` (AUTH permission) —
 the contract test checks it like the other routes.
 
-### 3.8. Emailing the signed file — `c.Share` (`SIGN` permission)
+### 3.8. Emailing the signed file — removed (v0.35.0)
 
-Sends your signed PDF as an attachment to the next signer / recipient (`POST /share`). The CA does **not store** the file: it checks
-that it has a valid eID signature, sends it, and discards it. A separate email goes to each recipient.
-
-> Always on at the CA (no flag since 2026-10-16). Read the limits and quota from `c.ShareInfo(ctx)`;
-> if `Enabled` is false, the email service is temporarily not configured (503).
-
-```go
-info, err := c.ShareInfo(ctx) // Enabled, MaxFileBytes, MaxRecipients, Quota{PerRPHour, PerRPDay, PerRecipientDay}, …
-if err == nil && info.Enabled {
-	res, err := c.Share(ctx, eid.ShareRequest{
-		File:     signedPDF,                // ≤ 3 080 192 bytes, a PDF with a valid eID signature
-		Filename: "contract.pdf",              // with a .pdf extension; "" = document.pdf
-		To:       []string{"next@example.mn"}, // 1–5, no duplicates
-		Subject:  "Contract — signature",      // ≤ 150; the CA adds a "‹RP name›: …" prefix
-		Message:  "Please add the second signature", // ≤ 1000
-		Lang:     "mn",                      // mn | en
-	})
-	var se *eid.ShareError
-	switch {
-	case errors.As(err, &se) && se.Code == eid.CodeMailFailed:
-		// se.Recipients[i] == eid.ShareRecipientFailed — resend only to those
-	case errors.As(err, &se) && se.Code == eid.CodeFileNotSigned:
-		// se.Reason: eid.ShareReasonNoSignature | ShareReasonInvalid | ShareReasonUntrusted
-	case err == nil:
-		_ = res.DocID // if registered at the CA (a verify link goes in the email)
-	}
-}
-```
-
-| HTTP | `ShareError.Code` | Description |
-|---|---|---|
-| 400 | `REQUEST_INVALID`, `FILE_EMPTY`, `RECIPIENT_REQUIRED`, `TOO_MANY_RECIPIENTS`, `RECIPIENT_INVALID`, `RECIPIENT_DUPLICATE` | field errors |
-| 413 | `FILE_TOO_LARGE` | the file / email exceeds the limit |
-| 415 | `FILE_TYPE_NOT_SUPPORTED` | not a PDF (the extension, Content-Type and `%PDF-` must all match) |
-| 422 | `FILE_NOT_SIGNED` | `.Reason`: `no_signature` \| `invalid` \| `untrusted` |
-| 429 | `RATE_LIMITED` | quota; `.RetryAfter`, `.Retryable()` |
-| 502 | `MAIL_FAILED` | `.Sent`, `.Failed`, `.Recipients` (`sent` \| `failed` in the order of `To`) |
-| 503 | `MAIL_UNAVAILABLE`, `VALIDATOR_UNAVAILABLE`, `VALIDATOR_BUSY` (`SHARE_DISABLED` — older CA) | configuration / load (`VALIDATOR_*` — Retry-After) |
-
-401 → `*eid.AuthenticationError`, 403 (no SIGN permission, IP/mTLS) → `*eid.ForbiddenError`. Quota: per RP 300 requests per hour / 3000 per day,
-10 emails per day per recipient (take the actual values from `ShareInfo().Quota`). The timeout is `DefaultShareTimeout` (150 s);
-if the ctx deadline is shorter, it wins.
+`c.Share`, `c.ShareInfo` and `*eid.ShareError` were removed in v0.35.0: the CA removed its `POST /share` service on 2026-12-08 (404).
 
 ### 3.9. "My QR" — in-person verification (`c.QR`, v0.21.0)
 
@@ -859,7 +818,6 @@ If any step fails, `*eid.ValidationError` — **do not trust** the response. The
 | `*eid.AuthenticationError` | 401 — API secret wrong/missing; for a CA JSON response `.Code`/`.Message`, empty for a proxy's (`.Body`, `.Header`) |
 | `*eid.ForbiddenError` | 403 — IP allowlist / mTLS / the RP's permission; if `OnBehalfOf` is rejected, `.Code` |
 | `eid.ErrNoSigningCertificate` / `ErrCertChoiceInvalid` / `ErrRequestInvalid` | `errors.Is` — the `Code` of `*eid.APIError` (409 `NO_SIGNING_CERTIFICATE`, 409 `CERT_CHOICE_INVALID`, 400 `REQUEST_INVALID`) |
-| `*eid.ShareError` | `Share`'s 4xx/5xx (other than 401/403) — `.Code`, `.Reason` (422), `.Sent`/`.Failed`/`.Recipients` (502); `Unwrap` → `*eid.APIError` |
 | `*eid.APIError` | other HTTP errors (`.Status`, `.Body`, `.Code`, `.RetryAfter`, `.Header`, `.Retryable()` — e.g. 404 `ORG_NOT_FOUND`) |
 | `*eid.ResponseTooLargeError` | the response exceeds the SDK's limit (JSON 4 MiB) — `.Op`, `.Limit` |
 | `*eid.NetworkError` | network / timeout (`.Timeout`, `Unwrap` → `context.DeadlineExceeded` etc.); the citizen's number becomes `…` in `.Op` |

@@ -38,7 +38,6 @@ var (
 	routeTokenCertificateResult   = rpRoute{"GET", "/token/certificate/{sessionID}"}
 	routeTokenAuthChallenge       = rpRoute{"POST", "/token/auth/challenge"}
 	routeTokenAuthVerify          = rpRoute{"POST", "/token/auth/verify"}
-	routeShare                    = rpRoute{"POST", "/share"}
 	routeSealCertificate          = rpRoute{"GET", "/seal/certificate/{orgEtsi}"}
 	routeSealCertificateRequest   = rpRoute{"POST", "/seal/certificate/{orgEtsi}"}
 	// routeSealCertificateRequestStatus — CA !483 (ORG_ONBOARDING §4.3); discovery: endpoints.seal.certificate_request.
@@ -65,7 +64,6 @@ var rpRoutes = []rpRoute{
 	routePersonCertificates, routePersonDevices, routePersonActivity, routePersonSummary, routePersonChildren,
 	routeTokenCertificate, routeTokenCertificateResult,
 	routeTokenAuthChallenge, routeTokenAuthVerify,
-	routeShare,
 	routeSealCertificate, routeSealCertificateRequest, routeSealCertificateRequestStatus, routeSeal, routeSealRegistrations,
 	routeSealGrants, routeSealGrantStatus, routeOrgSealGrants,
 }
