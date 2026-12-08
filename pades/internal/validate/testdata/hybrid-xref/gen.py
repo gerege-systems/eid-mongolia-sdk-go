@@ -26,9 +26,13 @@ def stream(dict_, data):
     return b"<<%s/Length %d>>\r\nstream\r\n%s\r\nendstream" % (dict_, len(data), data)
 
 
-def xref_stream(num, size, rows, extra=b"", w3=2, index=None, flate=False):
-    """rows: list of (objnum, type, f2, f3) in row order; W [1 4 w3]; /Index only when given."""
+def xref_stream(num, size, rows, extra=b"", w3=2, index=None, flate=False, png=None):
+    """rows: list of (objnum, type, f2, f3) in row order; W [1 4 w3]; /Index only when given.
+    png: /DecodeParms dict bytes — each xref row becomes one PNG row with filter type 0 (None)."""
     data = b"".join(struct.pack(">BI", r[1], r[2]) + r[3].to_bytes(w3, "big") for r in rows)
+    if png is not None:
+        rl = 5 + w3
+        data = b"".join(b"\x00" + data[i:i + rl] for i in range(0, len(data), rl))
     d = b"/Type/XRef/Size %d/W[1 4 %d]" % (size, w3)
     if index is not None:
         d += b"/Index[" + b" ".join(b"%d %d" % p for p in index) + b"]"
@@ -36,6 +40,8 @@ def xref_stream(num, size, rows, extra=b"", w3=2, index=None, flate=False):
     if flate:
         data = zlib.compress(data, 9)
         d += b"/Filter/FlateDecode"
+    if png is not None:
+        d += b"/DecodeParms" + png
     return obj(num, stream(d, data))
 
 
@@ -57,7 +63,7 @@ def table(rows, eol=b"\r\n"):
 
 def base(conflict=False, same=False, same_free=False, dup_table=False, dup_stm=False, xrefstm=None,
          stm_target_content=False, stm_size=TRAILER_SIZE - 1, row_beyond=False, stm_extra=None, container=6, gen7=0,
-         hide4=False, obj0_used=False, stm_gen=0, xref_len=None):
+         hide4=False, obj0_used=False, stm_gen=0, xref_len=None, png=None):
     """Word-layout hybrid. Returns (bytes, top table offset, xref stream offset, older table offset)."""
     b = bytearray(HEADER)
     offs = {}
@@ -90,7 +96,7 @@ def base(conflict=False, same=False, same_free=False, dup_table=False, dup_stm=F
         rows.append((TRAILER_SIZE, 1, offs[1], 0))
         index = [(0, 9), (TRAILER_SIZE, 1)]
     extra = b"/Root 1 0 R/Info 8 0 R/ID" + ID if stm_extra is None else stm_extra
-    xsb = xref_stream(7, stm_size, rows, extra, w3=w3_of(gen7), index=index, flate=True)
+    xsb = xref_stream(7, stm_size, rows, extra, w3=3 if png else w3_of(gen7), index=index, flate=True, png=png)
     if xref_len is not None:  # /Length replaced by an indirect reference (pdf.js / mobile scan to endstream)
         xsb = xsb.replace(b"/Length %d" % (len(xsb.split(b"stream\r\n", 1)[1].rsplit(b"\r\nendstream", 1)[0])), xref_len, 1)
     b.extend(xsb)
@@ -274,6 +280,11 @@ def main():
     files["29-hybrid-stm-indirect-length.pdf"] = base(xref_len=b"/Length 8 0 R")[0]
     # 30: plain file with a real-number trailer /Size 5.0.
     files["30-plain-size-real.pdf"] = bytes(plain(5)[0]).replace(b"/Size 5/", b"/Size 5.0/", 1)
+    # 31: Word-layout hybrid whose xref stream uses a PNG predictor with /Colors 2 /BitsPerComponent 16 /Columns 2
+    # (W [1 4 3]: one 8-byte row per PNG row, filter type 0). Valid for a general PDF reader; the validator's decoder
+    # accepts only /Colors 1 /BitsPerComponent 8 — signers must refuse it too.
+    files["31-hybrid-stm-predictor-colors2-bpc16.pdf"] = base(
+        png=b"<</Predictor 12/Colors 2/BitsPerComponent 16/Columns 2>>")[0]
     for name, data in files.items():
         with open(name, "wb") as f:
             f.write(data)

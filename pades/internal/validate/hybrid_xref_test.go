@@ -74,6 +74,7 @@ func TestHybridXrefReject(t *testing.T) {
 		"27-plain-subsection-1-free.pdf",
 		"29-hybrid-stm-indirect-length.pdf",
 		"30-plain-size-real.pdf",
+		"31-hybrid-stm-predictor-colors2-bpc16.pdf",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := openView(hybridFixture(t, name), newPDFBudget()); !errors.Is(err, errPDFSyntax) {

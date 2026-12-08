@@ -48,6 +48,7 @@ Length 1256 bytes.
 | `28-hybrid-objstm-gen1.pdf` | opens; reading object 5 fails — its ObjStm 6 has generation 1 | R8 |
 | `29-hybrid-stm-indirect-length.pdf` | reject: the xref stream's `/Length` is an indirect reference | R8 |
 | `30-plain-size-real.pdf` | reject: trailer `/Size 5.0` (a real) | R8 |
+| `31-hybrid-stm-predictor-colors2-bpc16.pdf` | validator rejects; signers refuse: xref stream `/DecodeParms <</Predictor 12 /Colors 2 /BitsPerComponent 16 /Columns 2>>` (a general reader decodes it) | R9 |
 
 Signer readers (iOS `PdfReader`, Android `PdfReader`, Java/Go/TS/.NET ports): open 01, 02, 04, 07, 24 (and 21, flagged
 `encrypted` → the signer refuses); refuse every other file.

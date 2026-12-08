@@ -90,9 +90,11 @@ func CheckRead(err error) {
 }
 
 // Open — a library reader over doc whose work is charged to b. It may panic (the library does); callers recover. A
-// limit passed while opening panics with the *pdf.BudgetError, as a later lookup would.
+// limit passed while opening panics with the *pdf.BudgetError, as a later lookup would. StrictXref: a file whose
+// cross-reference the e-ID validator rejects (ca-eidmongolia-mn docs/specs/hybrid-xref.md) does not open, so the
+// signer refuses it as the TS/.NET/Java SDKs do (the library's default stays off).
 func Open(doc []byte, b *Budget) (*pdf.Reader, error) {
-	r, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: b, MaxObjStmCache: MaxObjStmCache})
+	r, err := pdf.NewReaderOptions(bytes.NewReader(doc), int64(len(doc)), &pdf.Options{Budget: b, MaxObjStmCache: MaxObjStmCache, StrictXref: true})
 	if err != nil {
 		CheckRead(err)
 		return nil, err

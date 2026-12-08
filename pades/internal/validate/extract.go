@@ -132,6 +132,9 @@ type RawTimestamp struct {
 // Extract — PDF-ийн бүх /Type /Sig гарын үсгийг задална. ЗӨВХӨН worker дотор дууд (дээрхийг үз).
 func Extract(doc []byte) ([]RawSignature, error) { return extractWith(doc, profileOwnSigner) }
 
+// ExtractBroad — Extract, profileBroad горимоор. ЗӨВХӨН тест (pades багцын тест: SDK signer-ийн гаралтыг хоёр горимд).
+func ExtractBroad(doc []byte) ([]RawSignature, error) { return extractWith(doc, profileBroad) }
+
 // extractWith — Extract-ийн бие. p нь revision-ийн ангилагчийн горим: prod-д ҮРГЭЛЖ profileOwnSigner
 // (Extract); profileBroad-ийг зөвхөн тест дуудна.
 func extractWith(doc []byte, p profile) (sigs []RawSignature, err error) {
