@@ -5,7 +5,7 @@ import (
 	"github.com/gerege-systems/pdf"
 )
 
-// Work bound (pdfwork): every core reader is made by pdfwork.Open over the operation's pdfwork.Budget (bytes the PDF
+// Work bound (pdfwork): every core reader is made by pdfwork.OpenStrict over the operation's pdfwork.Budget (bytes the PDF
 // library reads; decoded object-stream bytes per member lookup), and everything that touches objects repeatedly — the
 // page-tree walk, page geometry (/Parent inheritance), the verify-page scan, the content scan's resource lookups
 // (Occupancy) and serialize — reads them through the operation's objCache, so each indirect object is parsed once per

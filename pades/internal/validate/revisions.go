@@ -59,8 +59,9 @@ import (
 //	DSS / VRI    толь, массив, шинэ сертификат/OCSP/CRL stream (LTV; толь нь зөвхөн /Length /Filter
 //	             /DecodeParms, /Type-гүй). Эдгээр объект зөвхөн DSS-ийн бүтэц дотроос л заагдсан байх ёстой.
 //	xref/trailer шинэ хэсэг бүр гарын үсгийн мужийн ард; /Info суурийнхтай яг ижил (орхигдохгүй, нэмэгдэхгүй),
-//	             /ID-ийн эхний элемент ижил, /Size буураагүй, зөвхөн мэдэгдэж буй түлхүүр (/Encrypt,
-//	             /XRefStm болон танихгүй түлхүүр үгүй).
+//	             /ID-ийн эхний элемент ижил, /Size буураагүй, зөвхөн мэдэгдэж буй түлхүүр (/Encrypt болон
+//	             танихгүй түлхүүр үгүй). /XRefStm (hybrid) зөвхөн гарын үсгийн мужийн дотор (суурь);
+//	             нэмэгдсэн хэсэгт аль ч профайл, аль ч алхамд үгүй (docs/specs/hybrid-xref.md §R5).
 //
 // Нэмэлт шалгуур:
 //   - суурьт ашиглагдаж байсан объект хожим чөлөөлөгдөөгүй (free), дугаар нь өөр утгаар дахин
@@ -638,6 +639,13 @@ func (c *classifier) structure() error {
 			if bytes.ContainsAny(c.fin.b[s.start:s.end], "\x00%") {
 				return errNotSignatureOnly
 			}
+			// Hybrid хэсэг (docs/specs/hybrid-xref.md §R5): гарын үсгийн дараа аль ч профайл, аль ч алхамд (own,
+			// DSS-only, хуримтлагдсан) үгүй. Манай signer (digitorus, mobile PdfIncremental) бичдэггүй, Acrobat LTV
+			// бичдэг гэх нотолгоо байхгүй; харин хүснэгтийн free мөр ба stream-ийн /Prev-ийг pdf.js spec-ээс өөрөөр
+			// уншдаг тул энд нээлттэй үлдээвэл shadow зам болно.
+			if s.stmStart != 0 {
+				return errNotSignatureOnly
+			}
 		} else {
 			keys = append(keys, "Type", "W", "Index", "Length", "Filter", "DecodeParms")
 			sp := c.fin.parser(s.start)
@@ -899,6 +907,13 @@ func (c *classifier) catalog() error {
 	bo, err := c.base.deref(br)
 	if err != nil {
 		return err
+	}
+	// prod профайлд гарын үсгийн дараа Catalog ObjStm руу шилжихгүй/шинээр орохгүй (R8): манай signer, LTV алхам
+	// Catalog-ийг шууд объектоор бичдэг; шахсан Catalog нь ObjStm-ийн задлалтаас хамаарсан шинэ зам нээнэ.
+	if c.ownProfile {
+		if fe := c.fin.xref[fr.num]; fe.kind == entComp && fe != c.base.xref[br.num] {
+			return errNotSignatureOnly
+		}
 	}
 	fc, ok1 := fo.(pdfDict)
 	bc, ok2 := bo.(pdfDict)

@@ -324,4 +324,6 @@ var structureRejects = map[string]bool{
 	"xref-prev-chain-129.pdf":               true,
 	"xref-stream-w-zero.pdf":                true,
 	"xref-stream-zero-rows.pdf":             true,
+	// hybrid-xref R7 fixture: 1100 spaces after %%EOF — CheckStructure already rejects it (ErrStructure).
+	"22-plain-startxref-outside-1024.pdf": true,
 }
