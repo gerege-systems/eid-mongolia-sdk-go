@@ -1,5 +1,44 @@
 # Changelog
 
+## v0.34.0 — 2026-12-08
+
+Minor release: hybrid-reference PDFs (`/XRefStm`, Word) validate under the CA's rules (`docs/specs/hybrid-xref.md`
+R1–R9) and the signer (Prepare/Seal) refuses every file whose xref the validator rejects. The PDF parser is
+github.com/gerege-systems/pdf v0.1.6.
+
+### validate: hybrid-reference PDF (`/XRefStm`) дэмжлэг
+
+- **Өмнө:** classic trailer-т `/XRefStm` бүхий (Word г.м.) PDF-ийг `pades/internal/validate` бүхэлд нь `errPDFSyntax`-аар
+  татгалздаг байсан — mobile signer ийм файлд гарын үсэг зурдаг тул «зурсан, дараа нь хүчингүй».
+- **Одоо:** CA validator-ийн reference хэрэгжүүлэлтийн 1:1 port (ca-eidmongolia-mn PR #133 `365324d1`,
+  `docs/specs/hybrid-xref.md` R1–R8): гарын үсгийн мужийн доторх hybrid хэсгийг ISO 32000-1 §7.5.8.4-ийн дагуу
+  нийлүүлнэ (хүснэгт эхэлж, байхгүй дугаарыг stream-ээс; бодит Word-ийн хэлбэр нээгдэнэ). Татгалзана: хүснэгт ба stream-д ижил дугаар өөр мөрөөр;
+  `/XRefStm` файлын гадна, xref stream биш, давхцсан (зай алгассан эхлэлээр); stream-ийн толинд xref-ээс өөр түлхүүр
+  эсвэл хүснэгтийнхээс өөр `/Prev`; эцсийн `/Size`-аас давсан ашиглагдаж буй дугаар эсвэл ObjStm container; xref stream
+  мөрийн үе > 65535, container/дараалал ≥ 2^23; stream-ийн free мөр хуучин объект нуух. Гарын үсгийн дараах хэсэгт
+  `/XRefStm` аль ч профайлд өөрчлөлт. Hybrid-аас үл хамаарах R7/R8: `startxref` сүүлийн 1024 байтад, `%%EOF`-ийн ард
+  зөвхөн зай, аль ч хэсгийн `/Encrypt`, объект 0, `1 N` subsection, ObjStm агуулагчийн үе 0, xref stream-ийн шууд `/Length`,
+  бүхэл `/Size`, гарын үсгийн дараах шахсан Catalog (prod).
+- **Яагаад:** Office-ийн hybrid файлууд хүчинтэй боловч shadow (уншигч бүр өөр объект харах) нээхгүй байх; CA
+  validator-тэй ижил дүн.
+- **Хаана:** `pades/internal/validate/pdfobj.go` (`hybrid`, `xrefStream`, `openView`), `revisions.go` (`structure`),
+  `hybrid_xref_test.go`, `revisions_test.go`, `pades/revocation_test.go` (`structureRejects`: 22), `testdata/hybrid-xref/` (CA-ийн 01–30 fixture, README, gen.py байт-ижлээр).
+- **Шалгасан:** PR-ийн CI (`test`, `lint`, `fuzz`, `changelog`); локалд зөвхөн `gofmt -l` ба fixture-ийн `cmp`.
+### pades: signer нь validator-ийн татгалзах xref-тэй PDF-д гарын үсэг зурахгүй (`gerege-systems/pdf` v0.1.6, `StrictXref`)
+
+- **Өмнө:** `pdfwork.Open` нь `gerege-systems/pdf` v0.1.5-аар `/XRefStm`-ийг уншдаггүй (hybrid файлын объектын хагас
+  харагдац) бөгөөд validator-ийн татгалзах xref-тэй (`docs/specs/hybrid-xref.md` R1–R8) файлыг нээж, Prepare гарын үсэг зурдаг байв.
+- **Одоо:** `gerege-systems/pdf` v0.1.6; signer-ийн суурь уншигч (`core.openIncrementalB` → шинэ `pdfwork.OpenStrict`,
+  `StrictXref: true`) validator-ийн xref дүрмээр татгалзах файлыг нээхгүй (Prepare/Seal `PDF_INVALID`), hybrid файл validator-тэй
+  ижил объектын хүснэгтээр уншигдана; xref шалгалт өөрийн шинэ budget-тэй тусдаа уншигчаар (үйлдлийн budget-ийн тооцоо хэвээр). Validator-ийн уншилт
+  (`pdfwork.Open`) strict биш хэвээр — татгалзалтыг өөрийн `openView` шийднэ (CA-тай ижил: `%%EOF`-ийн ард нэмсэн байт =
+  modified_after_signing). Сангийн анхдагч унтраалттай хэвээр.
+- **Яагаад:** signer-ийн зурж чадах бүхэн validator-т хүчинтэй; validator-ийн татгалзахыг signer татгалзана (TS/.NET/Java SDK-тэй ижил).
+- **Хаана:** `go.mod`/`go.sum`, `pades/internal/pdfwork/pdfwork.go` (`OpenStrict`), `pades/internal/core/incremental.go`, `work.go`, `pades/internal/validate/extract.go` (`ExtractBroad`, зөвхөн тест),
+  `pades/hybrid_xref_sign_test.go` (fixture 01-ийг SDK signer-ээр зурж own ба broad профайлд valid; README-ийн reject мөр бүрт
+  Prepare татгалзана), `testdata/hybrid-xref/` (CA `3d9a73a1`-аас fixture 31 — R9 predictor, README, gen.py байт-ижлээр).
+- **Шалгасан:** PR-ийн CI (`test`, `lint`, `fuzz`, `changelog`); локалд зөвхөн `gofmt`.
+
 ## v0.33.1 — 2026-12-04
 
 Patch release: `Session.WaitForResult` retries a cut long-poll (CA HA), hardening of the PDF parser and of the SDK's
