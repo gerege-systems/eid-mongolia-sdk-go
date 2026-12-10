@@ -45,7 +45,7 @@ const (
 	// CodeSealDocMismatch — 409: тамгалах үед нөөцөлсөн docId/revIndex (SealForDocument) бүртгэлийнхтэй таарахгүй.
 	CodeSealDocMismatch = "SEAL_DOC_MISMATCH"
 	// CodeDocIDReserved — 409: docID-г өөр, бүртгэгдээгүй QR тамга бага байрлалд нөөцөлсөн (тамга бүртгэгдсэний эсвэл
-	// 7 хоногийн дараа дахин).
+	// нөөцөлснөөс 24 цагийн дараа дахин).
 	CodeDocIDReserved = "DOC_ID_RESERVED"
 )
 
@@ -161,8 +161,9 @@ func (s *SealService) register(ctx context.Context, orgEtsi string, r SealRegist
 
 // SealForDocument — POST /seal/{orgEtsi} {digest, hashType: SHA256, docId, revIndex} (CA V158): Seal-тэй ижил, нэмээд
 // QR-тэй тамганы баримтын нөөц — тамганы дардасны QR (/verify/<docId>/<revIndex>) өөр гарын үсгийн бүртгэлд «хулгайлагдахгүй»
-// (CA: бүртгэгдээгүй нөөц 7 хоногийн турш тэр docId-ийн дараагийн байрлалын бүртгэлийг DOC_ID_CONFLICT /
-// DOC_ID_RESERVED-ээр хаана). Зөвхөн SHA-256 digest; docID жижиг UUID, revIndex 1–16 (эс бөгөөс *ValidationError, CA
+// (CA: бүртгэгдээгүй нөөц 24 цагийн турш тэр docId-ийн дараагийн байрлалын бүртгэлийг DOC_ID_CONFLICT /
+// DOC_ID_RESERVED-ээр хаана; бүртгэх эрх 7 хоног ч 24 цагаас хойш бүртгэвэл байрлалаа алдсан байж болно). Зөвхөн
+// SHA-256 digest; docID жижиг UUID, revIndex 1–16 (эс бөгөөс *ValidationError, CA
 // 400 REQUEST_INVALID). Бүртгэлийн docID/revIndex нөөцтэй таарахгүй бол RegisterSealedPDF 409 SEAL_DOC_MISMATCH.
 // pades.SealPDF (SealOptions.QR) үүнийг дуудна.
 func (s *SealService) SealForDocument(ctx context.Context, orgEtsi string, digest []byte, docID string, revIndex int) (*SealResult, error) {
