@@ -583,6 +583,12 @@ r, err := c.Seal.Seal(ctx, "NTRMN-6235972", digest, eid.SHA256) // POST /seal/{o
 // r.Signature — 对 digest 的 ECDSA（DER）签名，r.Certificate——印章证书（DER），r.SealedAt
 ```
 
+- `SealBatch(ctx, org, []eid.SealBatchItem)`——`POST /seal/{orgEtsi}/batch`：一次请求盖 1…`eid.SealBatchMax`（100）个 digest
+  （`SealBatchItem{Digest, Hash, DocID, RevIndex}`，`Hash`/`DocID`/`RevIndex` 规则与 `Seal`/`SealForDocument` 相同）。`result.Signatures[i]`
+  是 `items[i]` 的签名（顺序保持），`result.Certificate` 只返回一次；SDK 会逐个校验签名。全部成功或全部不盖：
+  400 `REQUEST_INVALID "items[i]: …"` 与 503 `SEAL_BATCH_TIMEOUT`（60 秒；`eid.CodeSealBatchTimeout`）时均未盖章；
+  429——每个 RP 每分钟 300 个 digest（按 digest 计数，超出剩余配额的批次整体被拒；`Retry-After`）。
+
 - `Seal` 会校验响应：签名必须能用响应中的证书对 digest 验证通过，且证书必须是 e-Seal profile
  （`eid.IsSealCertificate`：KeyUsage 仅为 nonRepudiation，没有 EKU 用途——extendedKeyUsage 不存在或为空）——否则返回 `*ValidationError`。证书链和
   吊销由 `pades.SealPDF`（OCSP/CRL + self-validation）检查。

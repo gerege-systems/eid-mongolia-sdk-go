@@ -584,6 +584,12 @@ r, err := c.Seal.Seal(ctx, "NTRMN-6235972", digest, eid.SHA256) // POST /seal/{o
 // r.Signature — ECDSA (DER) digest дээр, r.Certificate — тамганы cert (DER), r.SealedAt
 ```
 
+- `SealBatch(ctx, org, []eid.SealBatchItem)` — `POST /seal/{orgEtsi}/batch`: 1…`eid.SealBatchMax` (100) digest нэг хүсэлтээр
+  (`SealBatchItem{Digest, Hash, DocID, RevIndex}` — `Hash`/`DocID`/`RevIndex` нь `Seal`/`SealForDocument`-тэй ижил дүрэмтэй). `result.Signatures[i]`
+  нь `items[i]`-ийн гарын үсэг (дараалал хадгалагдана), `result.Certificate` нэг удаа; гарын үсэг бүрийг SDK шалгана. Бүгд эсвэл юу ч
+  үгүй: 400 `REQUEST_INVALID "items[i]: …"` ба 503 `SEAL_BATCH_TIMEOUT` (60 с; `eid.CodeSealBatchTimeout`) үед юу ч тамгалагдаагүй;
+  429 — RP-д минутад 300 digest (digest тутамд тоолно, үлдсэн квотоос том багц бүхлээрээ татгалзагдана; `Retry-After`).
+
 - `Seal` хариуг шалгана: гарын үсэг хариуны гэрчилгээгээр digest дээр таарч, гэрчилгээ нь e-Seal профайл
   (`eid.IsSealCertificate`: KeyUsage = зөвхөн nonRepudiation, EKU-ийн зорилгогүй — extendedKeyUsage алга эсвэл хоосон) байх ёстой — эс бөгөөс `*ValidationError`. Гинж ба
   цуцлалтыг `pades.SealPDF` (OCSP/CRL + self-validation) шалгана.

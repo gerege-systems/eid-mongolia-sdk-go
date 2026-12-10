@@ -262,6 +262,7 @@ func TestContractSealErrorCodes(t *testing.T) {
 	for _, c := range append(append([]string(nil), SealErrorCodes...), SealGrantErrorCodes...) {
 		known[c] = true
 	}
+	known[CodeSealBatchTimeout] = true // SealBatch (seal_batch) — SealErrorCodes-ийн дарааллыг (TS SDK-тэй ижил) хөндөхгүй
 	named := map[string]map[string]bool{}
 	for key, desc := range d.Endpoints.Seal {
 		named[key] = map[string]bool{}
@@ -380,5 +381,35 @@ func TestContractSealRegistration(t *testing.T) {
 	}
 	if got, want := set(*d.Seal.RegisterErrorCodes), set(SealRegisterErrorCodes); got != want {
 		t.Fatalf("CA ↔ SDK тамганы бүртгэлийн кодын олонлог зөрсөн:\nCA  %s\nSDK %s", got, want)
+	}
+}
+
+// TestContractSealBatch — CA dto.SealBatchRequest/Item (DisallowUnknownFields): SDK-ийн wire бүтэц ба discovery-ийн
+// endpoints.seal.seal_batch ("POST <base>/seal/{orgEtsi}/batch ...").
+func TestContractSealBatch(t *testing.T) {
+	keys := func(v any) string {
+		var got []string
+		rt := reflect.TypeOf(v)
+		for i := 0; i < rt.NumField(); i++ {
+			got = append(got, strings.Split(rt.Field(i).Tag.Get("json"), ",")[0])
+		}
+		sort.Strings(got)
+		return strings.Join(got, ",")
+	}
+	if g := keys(sealBatchRequest{}); g != "items" {
+		t.Fatalf("sealBatchRequest талбар %s, CA items", g)
+	}
+	if g := keys(sealBatchItemWire{}); g != "digest,docId,hashType,revIndex" {
+		t.Fatalf("sealBatchItemWire талбар %s, CA digest,docId,hashType,revIndex", g)
+	}
+	var d struct {
+		RPAPIBase string `json:"rp_api_base"`
+		Endpoints struct {
+			Seal map[string]string `json:"seal"`
+		} `json:"endpoints"`
+	}
+	fetchJSON(t, eidDiscoveryURL, &d)
+	if desc := d.Endpoints.Seal["seal_batch"]; !strings.HasPrefix(desc, "POST "+d.RPAPIBase+routeSealBatch.path) {
+		t.Fatalf("endpoints.seal.seal_batch: %q", desc)
 	}
 }
