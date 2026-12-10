@@ -45,6 +45,8 @@ var (
 	routeSeal                         = rpRoute{"POST", "/seal/{orgEtsi}"}
 	// routeSealRegistrations — тамганы PAdES бүртгэл (CA V158); discovery: endpoints.seal.registration.
 	routeSealRegistrations = rpRoute{"POST", "/seal/{orgEtsi}/registrations"}
+	// routeSealBatch — нэг хүсэлтээр 1…100 digest тамгалах; discovery: endpoints.seal.seal_batch.
+	routeSealBatch = rpRoute{"POST", "/seal/{orgEtsi}/batch"}
 	// RP-ийн санаачилсан тамганы эрхийн хүсэлт (CA V156); discovery: endpoints.seal.grants, organization.seal_grants.
 	routeSealGrants      = rpRoute{"POST", "/seal/grants"}
 	routeSealGrantStatus = rpRoute{"GET", "/seal/grants/{grantId}"}
@@ -64,7 +66,7 @@ var rpRoutes = []rpRoute{
 	routePersonCertificates, routePersonDevices, routePersonActivity, routePersonSummary, routePersonChildren,
 	routeTokenCertificate, routeTokenCertificateResult,
 	routeTokenAuthChallenge, routeTokenAuthVerify,
-	routeSealCertificate, routeSealCertificateRequest, routeSealCertificateRequestStatus, routeSeal, routeSealRegistrations,
+	routeSealCertificate, routeSealCertificateRequest, routeSealCertificateRequestStatus, routeSeal, routeSealRegistrations, routeSealBatch,
 	routeSealGrants, routeSealGrantStatus, routeOrgSealGrants,
 }
 

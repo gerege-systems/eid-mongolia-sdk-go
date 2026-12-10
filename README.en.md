@@ -583,6 +583,12 @@ r, err := c.Seal.Seal(ctx, "NTRMN-6235972", digest, eid.SHA256) // POST /seal/{o
 // r.Signature — ECDSA (DER) over the digest, r.Certificate — the seal cert (DER), r.SealedAt
 ```
 
+- `SealBatch(ctx, org, []eid.SealBatchItem)` — `POST /seal/{orgEtsi}/batch`: 1…`eid.SealBatchMax` (100) digests in one request
+  (`SealBatchItem{Digest, Hash, DocID, RevIndex}` — `Hash`/`DocID`/`RevIndex` follow the same rules as `Seal`/`SealForDocument`). `result.Signatures[i]`
+  is the signature of `items[i]` (order preserved), `result.Certificate` is returned once; the SDK verifies every signature. All or nothing:
+  on 400 `REQUEST_INVALID "items[i]: …"` and 503 `SEAL_BATCH_TIMEOUT` (60 s; `eid.CodeSealBatchTimeout`) nothing is sealed;
+  429 — 300 digests/min per RP (counted per digest; a batch larger than the remaining quota is rejected whole; `Retry-After`).
+
 - `Seal` validates the response: the signature must match the digest under the response's certificate, and the certificate must be an e-Seal profile
   (`eid.IsSealCertificate`: KeyUsage = nonRepudiation only, no EKU purposes — extendedKeyUsage absent or empty) — otherwise `*ValidationError`. The chain and
   revocation are checked by `pades.SealPDF` (OCSP/CRL + self-validation).
