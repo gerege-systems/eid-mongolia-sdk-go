@@ -166,7 +166,7 @@ func TestSealBatch_Errors(t *testing.T) {
 	var ae *APIError
 	c, _ := server(t, jsonReply(400, `{"code":"REQUEST_INVALID","message":"items[0]: digest давхардсан"}`))
 	if _, err := c.Seal.SealBatch(context.Background(), testSealOrg, items); !errors.As(err, &ae) || ae.Status != 400 ||
-		!errors.Is(err, ErrRequestInvalid) || !strings.Contains(ae.Message, "items[0]") {
+		!errors.Is(err, ErrRequestInvalid) || !strings.Contains(ae.Body, "items[0]") {
 		t.Fatalf("400: %v", err)
 	}
 	c, _ = server(t, jsonReply(503, `{"code":"SEAL_BATCH_TIMEOUT","message":"60 секунд"}`))
