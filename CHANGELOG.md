@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.36.1 — 2026-12-10
+
+Patch release: documentation only — the CA holds an unregistered QR seal's docId/revIndex reservation against others for 24 hours (registration right stays 7 days). No API change.
+
+### seal: `SealForDocument` / `CodeDocIDReserved` — QR тамганы нөөц 24 цаг (7 хоног биш)
+
+- **Өмнө:** `SealForDocument` ба `CodeDocIDReserved`-ийн тайлбар бүртгэгдээгүй docId/revIndex нөөц бусдыг 7 хоног хаана гэж бичсэн байв.
+- **Одоо:** нөөц бусдыг 24 цаг (DOC_ID_CONFLICT / DOC_ID_RESERVED) хаана; бүртгэх эрх 7 хоног хэвээр, 24 цагаас хойш
+  бүртгэвэл байрлалаа алдсан байж болно. Зөвхөн бичвэр — API, кодын үйлдэл өөрчлөгдөөгүй.
+- **Яагаад:** CA 2026-12-10-нд `SealReserveWindow`-ыг 24 цаг болгосон (`SealRegisterWindow` 7 хоног хэвээр;
+  ca-eidmongolia-mn `docs/PADES_CLIENT_SIDE.md` §4.3/§4.5).
+- **Хаана:** `sealregister.go`.
+- **Шалгасан:** `gofmt -l` цэвэр; test/vet — GitHub CI (локал ажиллуулаагүй).
+
 ## v0.36.0 — 2026-12-10
 
 Minor release: batch seal — one request seals 1–100 digests (`POST /seal/{orgEtsi}/batch`, ca-eidmongolia-mn PR #167). Additive; no breaking change.
