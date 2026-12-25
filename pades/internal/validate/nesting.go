@@ -222,6 +222,7 @@ type nestFrame struct {
 	dict      bool
 	expectKey bool
 	key       string // толийн одоогийн түлхүүр
+	n         int    // массивын дууссан элементийн тоо
 }
 
 // objStmInfo — дээд түвшний толийн /Type /Filter /DecodeParms /N /First.
@@ -234,11 +235,16 @@ type objStmInfo struct {
 	// задалдаг (gerege-systems/pdf read.go applyFilter) — /Columns 10^11 нь recover() барихгүй out-of-memory. Уншигч
 	// stream-ийг /Type-аас үл хамааран нээж болох (v0.1.4-ийн pdfwork хэмжигч, DSS, дардас) тул дүрэм бүх stream-ийн толинд:
 	//   - parmsRef — /DecodeParms-ийн дотор ямар ч лавлагаа (xref stream-д хориотой);
-	//   - parmsLibRef — уншигчийн resolve хийдэг лавлагаа: /DecodeParms массивын элемент, параметрийн /Predictor /Columns
-	//     (/JBIG2Globals зэрэг бусад лавлагаа зөвшөөрөгдөнө);
+	//   - parmsLibRef — уншигчийн resolve хийдэг лавлагаа: параметрийн /Predictor /Columns (/JBIG2Globals зэрэг бусад
+	//     лавлагаа зөвшөөрөгдөнө);
+	//   - parmsElemRefs — лавлагаа болсон /DecodeParms массивын элементүүдийн индекс: зөвхөн /Filter массивын ижил
+	//     индекст зургийн кодек (imageFilter) шууд нэрээр байвал зөвшөөрнө (parmsElemsOK);
 	//   - columnsBad — параметрийн /Columns бүхэл биш эсвэл < 1; columnsMax — хамгийн их бүхэл /Columns.
 	parmsRef, parmsLibRef, columnsBad bool
 	columnsMax                        int64
+	parmsElemRefs                     []int
+	filterNames                       []string // /Filter массивын нэрс (давхар түлхүүрийн сүүлийнх)
+	pairOdd                           bool     // /Filter, /DecodeParms-ийн элементийн индекс найдваргүй (fail-closed)
 	first, nCount                     int64
 	// xref stream (/Type /XRef): /W ба /Index массивын бүхэл утгууд (давхар түлхүүрийн сүүлийнх), бүхэл биш элемент
 	// байвал *Bad (уншигч өөрөө алдаа өгнө — энд шийдэхгүй); /Size. length — шууд бүхэл /Length (-1 — байхгүй).
@@ -248,6 +254,27 @@ type objStmInfo struct {
 	size           int64
 	sizeSet        bool
 	length         int64
+}
+
+// imageFilter — уншигч (applyFilter) огт задалдаггүй зургийн кодек: параметрийг нь уншихаас өмнө «unknown filter» гэж
+// зогсдог тул /Predictor /Columns-ийн буфер хуваарилагдахгүй.
+func imageFilter(name string) bool {
+	switch name {
+	case "DCTDecode", "JBIG2Decode", "CCITTFaxDecode", "JPXDecode":
+		return true
+	}
+	return false
+}
+
+// parmsElemsOK — /DecodeParms массивын лавлагаа элемент бүр зургийн кодекийнх (сканнер: /Filter [/FlateDecode /DCTDecode]
+// /DecodeParms [null 7 0 R]).
+func (info *objStmInfo) parmsElemsOK() bool {
+	for _, i := range info.parmsElemRefs {
+		if info.pairOdd || i >= len(info.filterNames) || !imageFilter(info.filterNames[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // object — b[start:]-ээс digitorus readObject-ийн нэг объектыг (давхар `N G obj`-ийг оруулаад) гүнээр шалгана;
@@ -275,7 +302,7 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 					}
 					// Ямар ч stream-ийн (ба толийн) /DecodeParms: /Columns шууд бүхэл 1…maxStreamColumns, уншигчийн resolve
 					// хийдэг лавлагаагүй — уншигч /Type-ийг шалгахаас өмнө stream-ийг нээж болно (v0.1.4-ийн pdfwork хэмжигч).
-					if info.parmsLibRef || info.columnsBad || info.columnsMax > maxStreamColumns {
+					if info.parmsLibRef || !info.parmsElemsOK() || info.columnsBad || info.columnsMax > maxStreamColumns {
 						return ErrStructure
 					}
 					if allowStream && !trailer && info.typ == "XRef" {
@@ -289,6 +316,7 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 					return nil
 				}
 				stack[len(stack)-1].expectKey = stack[len(stack)-1].dict
+				stack[len(stack)-1].n++
 				continue
 			case tName:
 				stack[top].key, stack[top].expectKey = l.val, false
@@ -310,6 +338,10 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 			}
 			if len(stack) == 1 && stack[0].dict && stack[0].key == "Filter" {
 				info.filter, info.filters = "", 0 // digitorus: давхар түлхүүрийн сүүлийнх; массивын нэрсийг доор тоолно
+				info.filterNames = nil
+			}
+			if len(stack) == 2 && stack[0].dict && stack[0].key == "Filter" {
+				info.pairOdd = true
 			}
 			if len(stack) == 1 && stack[0].dict && stack[0].key == "W" {
 				info.w, info.wSet, info.wBad = nil, true, tok != tArr
@@ -344,14 +376,16 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 						}
 						if n := len(stack); n >= 2 && stack[0].dict && stack[0].key == "DecodeParms" {
 							info.parmsRef = true
-							if n == 2 && !stack[1].dict || stack[n-1].dict && (stack[n-1].key == "Predictor" || stack[n-1].key == "Columns") {
+							if n == 2 && !stack[1].dict {
+								info.parmsElemRefs = append(info.parmsElemRefs, stack[1].n)
+							} else if stack[n-1].dict && (stack[n-1].key == "Predictor" || stack[n-1].key == "Columns") {
 								info.parmsLibRef = true
 							}
 						}
 						// /Filter [6 0 R] — digitorus Index()-ээр resolve хийж задална (DecodeParms-ийн гүн дэх лавлагаа,
 						// жишээ нь /JBIG2Globals, хууль ёсны тул зөвхөн Filter).
 						if len(stack) == 2 && stack[0].dict && stack[0].key == "Filter" {
-							info.indirect = true
+							info.indirect, info.pairOdd = true, true
 						}
 						// /W, /Index-ийн лавлагаа (массив эсвэл элемент) — digitorus resolve хийхгүй, алдаа өгнө.
 						if n := len(stack); (n == 1 || n == 2) && stack[0].dict {
@@ -364,6 +398,9 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 						}
 						break // лавлагаа = нэг утга
 					} else if t3 == tWord && l.val == "obj" {
+						if len(stack) > 0 && stack[0].dict && (stack[0].key == "Filter" || stack[0].key == "DecodeParms") {
+							info.pairOdd = true
+						}
 						continue // давхар `N G obj` — дараагийн утга нь энэ объектын үргэлжлэл
 					}
 				}
@@ -379,6 +416,8 @@ func (s *nestScan) object(b []byte, start int, allowStream bool) error {
 		}
 		if f := &stack[len(stack)-1]; f.dict {
 			f.expectKey = true
+		} else {
+			f.n++
 		}
 	}
 }
@@ -400,6 +439,7 @@ func (s *nestScan) noteScalar(stack []nestFrame, info *objStmInfo, tok nestTok, 
 				info.typ = val
 			}
 		case "Filter":
+			info.filterNames = nil
 			if tok == tName {
 				info.filter, info.filters = val, 1
 			} else {
@@ -432,6 +472,11 @@ func (s *nestScan) noteScalar(stack []nestFrame, info *objStmInfo, tok nestTok, 
 	case len(stack) == 2 && stack[0].dict && stack[0].key == "Filter" && !stack[1].dict && tok == tName:
 		info.filter = val
 		info.filters++
+		info.filterNames = append(info.filterNames, val)
+	case len(stack) == 2 && stack[0].dict && stack[0].key == "Filter":
+		info.pairOdd = true
+	case len(stack) == 2 && stack[0].dict && stack[0].key == "DecodeParms" && !stack[1].dict && !(tok == tWord && val == "null"):
+		info.pairOdd = true
 	case len(stack) == 2 && stack[0].dict && !stack[1].dict && (stack[0].key == "W" || stack[0].key == "Index"):
 		n, err := strconv.ParseInt(val, 10, 64)
 		ok := tok == tWord && err == nil
