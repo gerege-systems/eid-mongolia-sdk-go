@@ -314,6 +314,50 @@ func untypedContainerPDF(typ, parms string) []byte {
 	return b.Bytes()
 }
 
+// TestCheckStructureImageParmsRef — /DecodeParms массивын лавлагаа элемент зөвхөн /Filter массивын ижил индекст зургийн
+// кодек шууд нэрээр байвал зөвшөөрөгдөнө (сканнерын PDF); бусад бүх хэлбэр татгалзагдана. Бусад SDK ижил жагсаалттай.
+func TestCheckStructureImageParmsRef(t *testing.T) {
+	for _, c := range []struct {
+		name, dict string
+		bad        bool
+	}{
+		{"scanner image: Flate + DCT, [null ref]", "/Filter [/FlateDecode /DCTDecode] /DecodeParms [null 2 0 R]", false},
+		{"/DecodeParms before /Filter", "/DecodeParms [null 2 0 R] /Filter [/FlateDecode /DCTDecode]", false},
+		{"single image codec", "/Filter [/JBIG2Decode] /DecodeParms [2 0 R]", false},
+		{"CCITT and JPX", "/Filter [/CCITTFaxDecode /JPXDecode] /DecodeParms [2 0 R 2 0 R]", false},
+		{"a direct parameter dictionary before the reference", "/Filter [/FlateDecode /DCTDecode] /DecodeParms [<< /Predictor 12 /Columns 8 >> 2 0 R]", false},
+		{"the reference belongs to FlateDecode", "/Filter [/FlateDecode /DCTDecode] /DecodeParms [2 0 R null]", true},
+		{"both elements, one FlateDecode", "/Filter [/DCTDecode /FlateDecode] /DecodeParms [2 0 R 2 0 R]", true},
+		{"other filter name", "/Filter [/LZWDecode] /DecodeParms [2 0 R]", true},
+		{"abbreviated filter name", "/Filter [/DCT] /DecodeParms [2 0 R]", true},
+		{"no /Filter", "/DecodeParms [2 0 R]", true},
+		{"/Filter is a name", "/Filter /DCTDecode /DecodeParms [2 0 R]", true},
+		{"/Filter is a reference", "/Filter 2 0 R /DecodeParms [2 0 R]", true},
+		{"/Filter holds a reference", "/Filter [2 0 R /DCTDecode] /DecodeParms [null 2 0 R]", true},
+		{"/Filter holds a null", "/Filter [null /DCTDecode] /DecodeParms [null 2 0 R]", true},
+		{"/Filter holds an array", "/Filter [[/FlateDecode] /DCTDecode] /DecodeParms [null 2 0 R]", true},
+		{"more parameters than filters", "/Filter [/DCTDecode] /DecodeParms [null 2 0 R]", true},
+		{"the last duplicate /Filter counts", "/Filter [/DCTDecode] /Filter [/FlateDecode] /DecodeParms [2 0 R]", true},
+		{"a duplicate /Filter null", "/Filter [/DCTDecode] /Filter null /DecodeParms [2 0 R]", true},
+		{"a scalar parameter element", "/Filter [/FlateDecode /DCTDecode] /DecodeParms [5 2 0 R]", true},
+		{"/Columns reference beside an image codec", "/Filter [/DCTDecode] /DecodeParms [<< /Columns 2 0 R >>]", true},
+		{"/Columns over the limit beside an image codec", "/Filter [/DCTDecode] /DecodeParms [<< /Columns 1048577 >>]", true},
+		{"/Type /ObjStm", "/Type /ObjStm /N 1 /First 4 /Filter [/DCTDecode] /DecodeParms [2 0 R]", true},
+		{"/Type /XRef", "/Type /XRef /Size 1 /W [1 1 1] /Filter [/DCTDecode] /DecodeParms [2 0 R]", true},
+	} {
+		doc := []byte("%PDF-1.7\n1 0 obj\n<< " + c.dict + " /Length 4 >>\nstream\nabcd\nendstream\nendobj\n2 0 obj\n<< >>\nendobj\n%%EOF\n")
+		if err := CheckStructure(doc); c.bad != errors.Is(err, ErrStructure) || !c.bad && err != nil {
+			t.Errorf("%s: %v, want rejected=%v", c.name, err, c.bad)
+		}
+	}
+	// Өөрийнхөө гишүүн рүү заасан агуулагч (давхар /Filter-ийн сүүлийнх хүчинтэй) — /Type-тэй, /Type-гүй аль нь ч.
+	for _, typ := range []string{"", "/Type /ObjStm"} {
+		if err := CheckStructure(untypedContainerPDF(typ, "[5 0 R] /Filter [/DCTDecode]")); !errors.Is(err, ErrStructure) {
+			t.Errorf("self-referencing container %q: %v, want ErrStructure", typ, err)
+		}
+	}
+}
+
 // TestCheckStructureStreamPredictorColumns — ЯМАР Ч stream-ийн /DecodeParms (толь эсвэл толины массив): /Columns шууд
 // бүхэл 1…maxStreamColumns (2^20), /Predictor /Columns ба массивын элемент лавлагаагүй — эс бөгөөс ErrStructure
 // (санах ой хуваарилахгүй — урьдчилсан шалгалтын шийдвэр). Зөвшөөрөгдсөн хил дээрх /Type-гүй агуулагчийг pdfwork measure
