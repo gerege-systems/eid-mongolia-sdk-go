@@ -513,6 +513,9 @@ func (s *nestScan) objStm(b []byte, l *nestLex, info objStmInfo) error {
 		}
 		return s.xrefData(b[p:], info)
 	}
+	if len(info.parmsElemRefs) > 0 {
+		return ErrStructure // ObjStm зургийн кодектой байдаггүй; уншигч лавлагааг кодекийн нэрээс өмнө resolve хийнэ (мөчлөг)
+	}
 	switch {
 	case info.filters == 0:
 		// Шахаагүй ObjStm — өгөгдөл нь файлын үлдсэн хэсэг (дээд хязгаар); ажлын тооцоонд шууд /Length (байвал).

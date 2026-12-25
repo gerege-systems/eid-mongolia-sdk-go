@@ -350,27 +350,11 @@ func TestCheckStructureImageParmsRef(t *testing.T) {
 			t.Errorf("%s: %v, want rejected=%v", c.name, err, c.bad)
 		}
 	}
-	// Өөрийнхөө гишүүн рүү заасан /Type-гүй агуулагч (давхар /Filter-ийн сүүлийнх хүчинтэй): урьдчилсан шалгалт татгалзана,
-	// эсвэл уншигч агуулагчийг задлахгүй бөгөөд төгсгөлгүй давтахгүй.
-	doc := untypedContainerPDF("", "[null 5 0 R] /Filter [/FlateDecode /DCTDecode]")
-	if err := CheckStructure(doc); err != nil {
-		if !errors.Is(err, ErrStructure) {
-			t.Fatalf("self-referencing container: %v", err)
+	// Өөрийнхөө гишүүн рүү заасан агуулагч (давхар /Filter-ийн сүүлийнх хүчинтэй) — /Type-тэй, /Type-гүй аль нь ч.
+	for _, typ := range []string{"", "/Type /ObjStm"} {
+		if err := CheckStructure(untypedContainerPDF(typ, "[5 0 R] /Filter [/DCTDecode]")); !errors.Is(err, ErrStructure) {
+			t.Errorf("self-referencing container %q: %v, want ErrStructure", typ, err)
 		}
-		return
-	}
-	b := pdfwork.NewBudget()
-	r, err := pdfwork.Open(doc, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := b.Decoded()
-	func() {
-		defer func() { _ = recover() }()
-		resolveEntry(r, 5)
-	}()
-	if b.Decoded() != before {
-		t.Errorf("the lookup decoded the container: %d → %d", before, b.Decoded())
 	}
 }
 
